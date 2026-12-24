@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::project::Project;
+use crate::repository;
 
 /// Lines added to and removed from one file. Both are 0 for a file that is not text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,6 +27,7 @@ pub struct Change {
 
 /// A folder too large to compare in this time is left alone.
 const LIMIT: Duration = Duration::from_secs(15);
+const PATIENCE: Duration = Duration::from_secs(180);
 /// How long a folder that was too large is not tried again.
 const REST: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -71,7 +73,7 @@ impl Watch {
                 return None;
             }
         };
-        let _ = fs::copy(&git.index, git.repository.join("last-index"));
+        git.remember();
         Some(Self { git, before, patch })
     }
 
@@ -102,6 +104,25 @@ impl Watch {
     }
 }
 
+/// Each folder has its own, since git recognizes files by more than their content.
+pub(crate) fn last_index(project: &Project) -> PathBuf {
+    let name = match project.in_worktree() {
+        true => format!("last-index-{}", short_hash(&project.files)),
+        false => "last-index".into(),
+    };
+    project.runs_dir().join(".changes").join(name)
+}
+
+/// The same for the same path, also in later versions of the app.
+pub(crate) fn short_hash(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{:08x}", (hash ^ (hash >> 32)) as u32)
+}
+
 fn record_path(patch: &Path) -> PathBuf {
     patch.with_extension("json")
 }
@@ -129,6 +150,9 @@ impl Record {
 pub(crate) struct Git {
     pub folder: PathBuf,
     repository: PathBuf,
+    /// The index the last look at this folder left behind.
+    last: PathBuf,
+    limit: Duration,
     /// Used once, since chats can work at the same time.
     index: PathBuf,
 }
@@ -136,8 +160,10 @@ pub(crate) struct Git {
 impl Git {
     pub fn open(project: &Project, index: PathBuf) -> io::Result<Self> {
         let git = Self {
-            folder: project.folder.clone(),
+            folder: project.files.clone(),
             repository: project.runs_dir().join(".changes"),
+            last: last_index(project),
+            limit: LIMIT,
             index,
         };
         if !git.repository.join("HEAD").is_file() {
@@ -145,7 +171,7 @@ impl Git {
         }
         let info = git.repository.join("info");
         fs::create_dir_all(&info)?;
-        let own = fs::read_to_string(git.folder.join(".git/info/exclude"));
+        let own = fs::read_to_string(project.folder.join(".git/info/exclude"));
         fs::write(
             info.join("exclude"),
             format!("{IGNORED}{}", own.unwrap_or_default()),
@@ -156,8 +182,19 @@ impl Git {
             "* -text -filter -ident -working-tree-encoding\n",
         )?;
         // Starting from the last index, only files that changed since are read.
-        let _ = fs::copy(git.repository.join("last-index"), &git.index);
+        let _ = fs::copy(&git.last, &git.index);
         Ok(git)
+    }
+
+    /// For work the person asked for and waits for.
+    pub fn patient(mut self) -> Self {
+        self.limit = PATIENCE;
+        self
+    }
+
+    /// Makes the next look at this folder faster.
+    pub fn remember(&self) {
+        let _ = fs::copy(&self.index, &self.last);
     }
 
     /// The name git gives to the folder as it is now.
@@ -167,6 +204,26 @@ impl Git {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(e),
             _ => {}
         }
+        // Files that the project's own repository has count, also when a rule ignores them.
+        let rules = self.repository.join("info/exclude");
+        let rules = format!("--exclude-from={}", rules.display());
+        let list = [
+            "ls-files",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+            &rules,
+            "-z",
+        ];
+        let own = repository::git(&self.folder, &list).unwrap_or_default();
+        let own: Vec<_> = own
+            .split('\0')
+            .filter(|path| !path.is_empty() && !path.starts_with(".motto/"))
+            .filter(|path| fs::symlink_metadata(self.folder.join(path)).is_ok())
+            .collect();
+        for some in own.chunks(200) {
+            self.run(&[&["add", "--force", "--"], some].concat())?;
+        }
         Ok(self.text(&["write-tree"])?.trim().to_owned())
     }
 
@@ -175,6 +232,14 @@ impl Git {
     }
 
     pub fn run(&self, arguments: &[&str]) -> io::Result<Vec<u8>> {
+        match self.ask(arguments)? {
+            (0, bytes) => Ok(bytes),
+            _ => Err(io::Error::other("git failed")),
+        }
+    }
+
+    /// The exit code, and what git wrote.
+    pub fn ask(&self, arguments: &[&str]) -> io::Result<(i32, Vec<u8>)> {
         let output = self.index.with_extension("output");
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -207,7 +272,7 @@ impl Git {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if begun.elapsed() > LIMIT {
+            if begun.elapsed() > self.limit {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = fs::remove_file(self.index.with_extension("index.lock"));
@@ -218,10 +283,7 @@ impl Git {
         };
         let bytes = fs::read(&output);
         let _ = fs::remove_file(&output);
-        if !status.success() {
-            return Err(io::Error::other("git failed"));
-        }
-        bytes
+        Ok((status.code().unwrap_or(255), bytes?))
     }
 }
 

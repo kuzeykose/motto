@@ -6,6 +6,7 @@ mod models;
 mod sheet;
 mod ui;
 mod usage;
+mod worktrees;
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, TitlebarOptions, WindowBounds,

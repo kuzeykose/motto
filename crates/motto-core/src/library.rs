@@ -22,6 +22,11 @@ impl Library {
         Self { dir }
     }
 
+    /// The app's own folder, which the library is in.
+    pub(crate) fn data(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
     /// Where the app keeps it.
     pub fn standard() -> Self {
         Self::new(data_dir().join("diagrams"))

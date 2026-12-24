@@ -47,7 +47,28 @@ changes the folder at the same time, such as you or another chat, is counted too
   as they are now, to the current branch. Claude's Haiku model suggests the message, and you can
   change it first. Nothing is pushed.
 
-Undo and commit wait until no chat in the project is working.
+Undo and commit wait until no chat is working in the same folder.
+
+### Worktrees
+
+Press **Project folder** under the message box to start a chat in a **new worktree** instead: its own
+copy of the project, on its own branch (`motto/...`), so chats that build at the same time stay out of
+each other's way. It needs a git repository with at least one commit. The copy has everything that is
+in the project, committed or not. Ignored files such as builds and `.env` come along too, and share
+their disk space with the project until they change. Python environments (`.venv`) do not, because
+they point back to the folder they were made in. Submodules start empty.
+
+**Bring into project** puts the chat's work into the project folder, without committing it. Changes to
+different lines are combined. When both changed the same lines, nothing is written, and **Let the agent
+fix it** gives the chat both versions to combine.
+
+The **Worktrees** page lists the worktrees of every project, also those Motto did not make: the chat
+each one belongs to, work that is not in the project yet, its age, and the disk space it really takes.
+**Remove finished** clears the ones whose chat is done and whose work is all in the project. Motto
+remembers the files of a removed worktree, except ignored ones, and makes it again when you reply in
+its chat. It never removes unsaved work in a worktree it did not make.
+
+Worktrees are in `~/Library/Application Support/Motto/worktrees`.
 Reply to go on with it: the flow runs again with your reply, and each agent remembers its part.
 An agent that missed something reads it first, so you can also send a reply to another flow.
 The **History** tab lists every agent the chat called, by diagram: the model, how long it took, how

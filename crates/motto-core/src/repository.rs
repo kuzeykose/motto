@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use crate::agents::{Access, AgentKind, CliRunner, Request, Runner, SHELL_PATH};
 
-fn git(folder: &Path, arguments: &[&str]) -> Result<String, String> {
+pub(crate) fn git(folder: &Path, arguments: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {

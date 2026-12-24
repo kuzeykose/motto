@@ -154,6 +154,23 @@ pub fn list(project: &Project, limit: usize) -> Listing {
     Listing { rows, total }
 }
 
+/// How long ago someone worked on the run in this folder.
+pub(crate) fn last_active(run: &Path) -> Option<String> {
+    let modified = fs::metadata(run.join("events.jsonl")).and_then(|m| m.modified());
+    age_of(modified.ok()?)
+}
+
+pub(crate) fn age_of(time: std::time::SystemTime) -> Option<String> {
+    let time = chrono::DateTime::<chrono::Local>::from(time);
+    age(&time.format("%Y-%m-%d-%H%M%S").to_string())
+}
+
+/// What a run was asked first, in one line.
+pub fn title(project: &Project, id: &str) -> String {
+    let journal = fs::read_to_string(project.journal_path()).unwrap_or_default();
+    engine::title(&request(&project.runs_dir().join(id), &journal, id))
+}
+
 /// Opens one run. A missing or empty folder gives a run with nothing in it.
 pub fn load(project: &Project, id: &str) -> Past {
     let folder = project.runs_dir().join(id);

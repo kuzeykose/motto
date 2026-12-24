@@ -14,3 +14,4 @@ pub mod projects;
 pub mod repository;
 pub mod undo;
 pub mod usage;
+pub mod worktrees;

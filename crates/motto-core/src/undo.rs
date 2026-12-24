@@ -33,9 +33,10 @@ pub(crate) fn undone_in(run: &Path) -> Vec<String> {
 }
 
 /// A file as git keeps it: its mode and the name of its content.
-type Kept = (String, String);
+pub(crate) type Kept = (String, String);
+pub(crate) type Files = HashMap<String, Kept>;
 
-fn files(git: &Git, tree: &str) -> io::Result<HashMap<String, Kept>> {
+pub(crate) fn files(git: &Git, tree: &str) -> io::Result<Files> {
     let list = git.text(&["ls-tree", "-r", "-z", "--full-tree", tree])?;
     Ok(list
         .split('\0')
@@ -48,32 +49,48 @@ fn files(git: &Git, tree: &str) -> io::Result<HashMap<String, Kept>> {
         .collect())
 }
 
+/// The paths that are not the same in both, sorted.
+pub(crate) fn different(one: &Files, other: &Files) -> Vec<String> {
+    let paths: BTreeSet<&String> = one.keys().chain(other.keys()).collect();
+    let paths = paths.into_iter().filter(|p| one.get(*p) != other.get(*p));
+    paths.cloned().collect()
+}
+
+/// Why files were not changed.
+pub(crate) enum Stop {
+    /// These were changed in another way too. Nothing was written.
+    Clash(Vec<String>),
+    Failed(String),
+}
+
 enum Step {
     Remove,
     Restore,
-    /// The file changed since, so only the turn's part of it changes.
+    /// The file changed since, so only a part of it changes.
     Write(Vec<u8>),
 }
 
-/// Undoes what a turn did to these files, or does it again with `redo`.
-/// Either all of them change or none.
-pub fn undo(project: &Project, patch: &Path, paths: &[String], redo: bool) -> Result<(), String> {
-    let mut record =
-        Record::read(patch).ok_or("This chat is from before Motto could undo changes.")?;
-    let (from, to) = match redo {
-        true => (&record.before, &record.after),
-        false => (&record.after, &record.before),
+/// Makes the step from one tree to another in the folder that `git` looks at, and which is
+/// `now`. Either all of these paths change or none.
+pub(crate) fn carry(
+    git: &Git,
+    scratch: &Path,
+    now: &str,
+    [from_tree, to_tree]: [&str; 2],
+    paths: &[String],
+) -> Result<(), Stop> {
+    let failed = |e: io::Error| {
+        Stop::Failed(format!(
+            "Nothing was changed. The files could not be read: {e}"
+        ))
     };
-    let failed = |e: io::Error| format!("Nothing was changed. The files could not be read: {e}");
-    let git = Git::open(project, patch.with_extension("undo")).map_err(failed)?;
-    let now = files(&git, &git.snapshot().map_err(failed)?).map_err(failed)?;
-    let before = files(&git, from).map_err(failed)?;
-    let after = files(&git, to).map_err(failed)?;
-
+    let now = files(git, now).map_err(failed)?;
+    let from = files(git, from_tree).map_err(failed)?;
+    let to = files(git, to_tree).map_err(failed)?;
     let mut steps = vec![];
-    let mut changed_since = vec![];
+    let mut clash = vec![];
     for path in paths {
-        let (now, from, to) = (now.get(path), before.get(path), after.get(path));
+        let (now, from, to) = (now.get(path), from.get(path), to.get(path));
         let there = fs::symlink_metadata(git.folder.join(path)).is_ok();
         let known = now.is_some() == there && !through_link(&git.folder, path);
         let nested = [now, from, to].iter().flatten().any(|f| f.0 == "160000");
@@ -87,26 +104,21 @@ pub fn undo(project: &Project, patch: &Path, paths: &[String], redo: bool) -> Re
                 None => Step::Remove,
             })
         } else {
-            merge(&git, patch, [now, from, to]).map(Step::Write)
+            match merge(git, scratch, [now, from, to]) {
+                Some((0, bytes)) => Some(Step::Write(bytes)),
+                _ => None,
+            }
         };
         match step {
             Some(step) => steps.push((path, step)),
-            None => changed_since.push(path.as_str()),
+            None => clash.push(path.clone()),
         }
     }
-    if !changed_since.is_empty() {
-        let (first, more) = (changed_since[0], changed_since.len() - 1);
-        let which = match more {
-            0 => format!("{first} was"),
-            1 => format!("{first} and 1 more file were"),
-            _ => format!("{first} and {more} more files were"),
-        };
-        return Err(format!(
-            "Nothing was changed, because {which} changed again since then."
-        ));
+    if !clash.is_empty() {
+        return Err(Stop::Clash(clash));
     }
 
-    let failed = |e: io::Error| format!("Not every file could be written: {e}");
+    let failed = |e: io::Error| Stop::Failed(format!("Not every file could be written: {e}"));
     // A file can stand where a folder has to go, so removing comes first.
     for (path, _) in steps.iter().filter(|(_, s)| matches!(s, Step::Remove)) {
         let file = git.folder.join(path);
@@ -125,7 +137,7 @@ pub fn undo(project: &Project, patch: &Path, paths: &[String], redo: bool) -> Re
         .map(|(path, _)| path.as_str())
         .collect();
     if !restored.is_empty() {
-        git.run(&["read-tree", to]).map_err(failed)?;
+        git.run(&["read-tree", to_tree]).map_err(failed)?;
         for some in restored.chunks(200) {
             git.run(&[&["checkout-index", "--force", "--"], some].concat())
                 .map_err(failed)?;
@@ -136,6 +148,31 @@ pub fn undo(project: &Project, patch: &Path, paths: &[String], redo: bool) -> Re
             fs::write(git.folder.join(path), bytes).map_err(failed)?;
         }
     }
+    Ok(())
+}
+
+/// Undoes what a turn did to these files, or does it again with `redo`.
+/// Either all of them change or none.
+pub fn undo(project: &Project, patch: &Path, paths: &[String], redo: bool) -> Result<(), String> {
+    let mut record =
+        Record::read(patch).ok_or("This chat is from before Motto could undo changes.")?;
+    let step = match redo {
+        true => [record.before.as_str(), &record.after],
+        false => [record.after.as_str(), &record.before],
+    };
+    let failed = |e: io::Error| format!("Nothing was changed. The files could not be read: {e}");
+    let git = Git::open(project, patch.with_extension("undo")).map_err(failed)?;
+    let now = git.snapshot().map_err(failed)?;
+    match carry(&git, patch, &now, step, paths) {
+        Ok(()) => {}
+        Err(Stop::Failed(problem)) => return Err(problem),
+        Err(Stop::Clash(files)) => {
+            return Err(format!(
+                "Nothing was changed, because {} changed again since then.",
+                were(&files)
+            ));
+        }
+    }
     for path in paths {
         if redo {
             record.undone.remove(path);
@@ -143,8 +180,24 @@ pub fn undo(project: &Project, patch: &Path, paths: &[String], redo: bool) -> Re
             record.undone.insert(path.clone());
         }
     }
-    record.save(patch).map_err(failed)
+    record
+        .save(patch)
+        .map_err(|e| format!("The files were changed, but Motto could not note it down: {e}"))
 }
+
+/// `a.txt was`, or `a.txt and 2 more files were`.
+pub(crate) fn were(files: &[String]) -> String {
+    match files {
+        [] => "nothing was".into(),
+        [one] => format!("{one} was"),
+        [one, _] => format!("{one} and 1 more file were"),
+        [one, more @ ..] => format!("{one} and {} more files were", more.len()),
+    }
+}
+
+/// What the two versions are called where they clash.
+pub(crate) const MINE: &str = "this worktree";
+const THEIRS: &str = "the project";
 
 /// Whether a folder on the way to the file is a link, which could lead out of the project.
 fn through_link(folder: &Path, path: &str) -> bool {
@@ -154,25 +207,34 @@ fn through_link(folder: &Path, path: &str) -> bool {
         .any(|f| fs::symlink_metadata(folder.join(f)).is_ok_and(|m| m.is_symlink()))
 }
 
-/// The file as it is now, with the step from `from` to `to` in it. `None` when they clash.
-fn merge(git: &Git, patch: &Path, versions: [Option<&Kept>; 3]) -> Option<Vec<u8>> {
+/// The file as it is now, with the step from `from` to `to` in it, and in how many places
+/// the two clash. Those have both versions. `None` when the files cannot be mixed at all.
+pub(crate) fn merge(
+    git: &Git,
+    scratch: &Path,
+    versions: [Option<&Kept>; 3],
+) -> Option<(i32, Vec<u8>)> {
     let mut names = vec![];
     for (at, version) in versions.into_iter().enumerate() {
         let (mode, content) = version?;
         if !mode.starts_with("100") {
             return None;
         }
-        let file = patch.with_extension(format!("merge-{at}"));
+        let file = scratch.with_extension(format!("merge-{at}"));
         let bytes = git.run(&["cat-file", "blob", content]).ok()?;
         fs::write(&file, bytes).ok()?;
         names.push(file);
     }
     let paths: Vec<_> = names.iter().map(|n| n.to_string_lossy()).collect();
-    let merged = git.run(&["merge-file", "-p", "-q", &paths[0], &paths[1], &paths[2]]);
+    let names_in_file = ["-L", MINE, "-L", "before", "-L", THEIRS];
+    let start = ["merge-file", "-p", "-q"];
+    let versions = [paths[0].as_ref(), paths[1].as_ref(), paths[2].as_ref()];
+    let merged = git.ask(&[&start[..], &names_in_file, &versions].concat());
     for name in &names {
         let _ = fs::remove_file(name);
     }
-    merged.ok()
+    // Git counts up to 127 clashes. Above that is a failure, such as a file that is not text.
+    merged.ok().filter(|(clashes, _)| *clashes <= 127)
 }
 
 #[cfg(test)]

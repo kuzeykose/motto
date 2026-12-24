@@ -1,6 +1,7 @@
 //! Runs a flow without the app: `motto-run <folder> <flow> <request> [run]`.
 //!
 //! With the name of a saved run, the request is a reply that goes on with it.
+//! With `MOTTO_WORKTREE=1` set, a new run gets its own worktree.
 
 use motto_core::agents::{CliRunner, Progress};
 use motto_core::engine::{self, Control, Event, Job};
@@ -22,6 +23,7 @@ fn main() -> Result<(), String> {
         project,
         input: input.clone(),
         continues,
+        worktree: std::env::var_os("MOTTO_WORKTREE").is_some(),
     };
     let control = Control::default();
     engine::run(&job, &CliRunner, &control, &|event| match event {

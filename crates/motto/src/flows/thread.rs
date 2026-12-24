@@ -690,6 +690,7 @@ impl Flows {
                 d.max_w(px(COLUMN + 40.)).mx_auto().px_5().pb_3()
             })
             .gap_1()
+            .children(self.place_bar(cx))
             .child(
                 h_flex()
                     .relative()
@@ -754,6 +755,7 @@ impl Flows {
                                 cx.listener(|this, _, window, cx| this.start_mention(window, cx)),
                             ),
                     )
+                    .children(self.place_button(cx))
                     // The main page has no side panel to show it in.
                     .when(!self.is_home(), |d| {
                         d.child(

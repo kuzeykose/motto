@@ -19,6 +19,8 @@ Every agent reads this before each task. Write what they should all know:
 #[derive(Clone, Debug)]
 pub struct Project {
     pub folder: PathBuf,
+    /// Where agents work: the folder itself, or a chat's own worktree of it.
+    pub files: PathBuf,
     pub library: Library,
 }
 
@@ -32,8 +34,10 @@ impl Project {
     }
 
     pub fn open_with(folder: &Path, library: Library) -> io::Result<Self> {
+        let folder = folder.canonicalize()?;
         let project = Self {
-            folder: folder.canonicalize()?,
+            files: folder.clone(),
+            folder,
             library,
         };
         project.library.prepare()?;
@@ -54,6 +58,18 @@ impl Project {
             }
         }
         Ok(project)
+    }
+
+    /// The same project, with its agents working somewhere else.
+    pub fn working_in(&self, files: PathBuf) -> Self {
+        Self {
+            files,
+            ..self.clone()
+        }
+    }
+
+    pub fn in_worktree(&self) -> bool {
+        self.files != self.folder
     }
 
     pub fn name(&self) -> String {
@@ -166,16 +182,29 @@ impl Project {
             "" => String::new(),
             text => format!("<flow_context>\n{text}\n</flow_context>\n\n"),
         };
+        // Runs are only kept in the project itself.
+        let home = match self.in_worktree() {
+            true => format!("{}/", self.folder.display()),
+            false => String::new(),
+        };
         let journal = if self.journal_path().exists() {
-            "\nEarlier work is listed in .motto/journal.md, with full results in .motto/runs/. \
-             Read them when they would help."
+            format!(
+                "\nEarlier work is listed in {home}.motto/journal.md, with full results in \
+                 {home}.motto/runs/. Read them when they would help."
+            )
+        } else {
+            String::new()
+        };
+        let place = if self.in_worktree() {
+            " This folder is a git worktree made for this conversation. Change files here only, \
+             and leave its branch as it is."
         } else {
             ""
         };
         format!(
             "<shared_context>\n{}\n</shared_context>\n\n{flow_context}\
              You are one of several agents working in this folder. Nobody can answer questions \
-             while you work, so make sensible choices and state them.{journal}\n\n{task}",
+             while you work, so make sensible choices and state them.{place}{journal}\n\n{task}",
             self.context().trim(),
         )
     }

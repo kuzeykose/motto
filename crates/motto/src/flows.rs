@@ -5,6 +5,7 @@ mod changed;
 mod home;
 mod mention;
 mod panel;
+mod place;
 mod plain;
 mod review;
 mod thread;
@@ -33,6 +34,7 @@ use crate::sheet::Sheet;
 
 use changed::Diff;
 use mention::{Choice, Mention};
+use place::Place;
 use review::Review;
 
 /// One line of a run.
@@ -117,6 +119,8 @@ struct Chat {
     key: u64,
     control: Arc<Control>,
     view: RunView,
+    /// It works in its own worktree, so it is in nobody's way.
+    apart: bool,
 }
 
 impl Chat {
@@ -178,6 +182,8 @@ pub struct Flows {
     diff: Option<Diff>,
     /// What the person does with changes.
     review: Review,
+    /// Where the chat on screen works, or a new one will.
+    place: Place,
     runs: Listing,
     runs_limit: usize,
     /// Counts list reads, so an older read never replaces a newer one.
@@ -256,6 +262,7 @@ impl Flows {
             open_calls: HashSet::new(),
             diff: None,
             review: Review::new(window, cx),
+            place: Place::default(),
             runs: Listing::default(),
             runs_limit: FIRST_RUNS,
             listed: 0,
@@ -332,6 +339,8 @@ impl Flows {
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choices = Choice::all(&self.project);
         self.shared = self.project.context();
+        self.check_worktrees(cx);
+        self.read_place(cx);
         self.mention = None;
         let has = |name: &str| self.choices.iter().any(|c| c.name == name);
         let name = if has(&self.selected) {
@@ -443,6 +452,8 @@ impl Flows {
         self.shown = shown;
         self.open_calls.clear();
         self.latest_changes(cx);
+        self.place.forget();
+        self.read_place(cx);
         self.read_review(cx);
         self.forget_ended();
 
@@ -578,6 +589,11 @@ impl Flows {
             project: self.project.clone(),
             input: input.clone(),
             continues: continues.clone(),
+            worktree: self.place.wanted(),
+        };
+        let apart = match continues {
+            Some(_) => self.place.shown.is_some(),
+            None => job.worktree,
         };
         let earlier = match std::mem::replace(&mut self.shown, Shown::Blank) {
             Shown::Home | Shown::Blank => None,
@@ -616,7 +632,9 @@ impl Flows {
             key,
             control,
             view: run,
+            apart,
         });
+        self.place.sent(continues.is_none());
         self.shown = Shown::Chat(key);
         self.scroll.scroll_to_bottom();
         self.input
@@ -673,6 +691,12 @@ impl Flows {
         match event {
             // `start` showed the reply already.
             Event::Asked { .. } => {}
+            Event::Placed { .. } => {
+                if self.is_shown(key) {
+                    self.read_place(cx);
+                    self.read_review(cx);
+                }
+            }
             Event::StepStarted { step } => {
                 run.trail.steps.insert(step, State::Running);
             }
@@ -783,6 +807,9 @@ impl Flows {
             Event::Finished { ok, message } => {
                 run.approval = None;
                 run.finished = Some((ok, message));
+                if self.is_shown(key) {
+                    self.read_place(cx);
+                }
             }
         }
         // Someone who scrolled up to read is left there.

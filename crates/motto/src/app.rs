@@ -22,12 +22,14 @@ use crate::library::{Diagrams, Use};
 use crate::models::Models;
 use crate::ui;
 use crate::usage::Usage;
+use crate::worktrees::{OpenChat, Worktrees};
 use crate::{NewChat, OpenFolder, ToggleSidebar};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Flows,
     Diagrams,
+    Worktrees,
     Context,
 }
 
@@ -59,6 +61,7 @@ pub struct Motto {
     usage: Entity<Usage>,
     models: Entity<Models>,
     diagrams: Entity<Diagrams>,
+    worktrees: Entity<Worktrees>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -67,7 +70,23 @@ impl Motto {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = cx.new(|_| Models::default());
         let diagrams = cx.new(|cx| Diagrams::new(models.clone(), window, cx));
+        let worktrees = cx.new(|_| Worktrees::new());
         let _subscriptions = vec![
+            cx.subscribe_in(
+                &worktrees,
+                window,
+                |this, _, event: &OpenChat, window, cx| {
+                    let id = event.id.clone();
+                    if this.open(&event.project, window, cx)
+                        && let Some(open) = this.current()
+                    {
+                        open.flows
+                            .clone()
+                            .update(cx, |flows, cx| flows.open_run(id, window, cx));
+                        this.show(Screen::Flows, window, cx);
+                    }
+                },
+            ),
             cx.observe_window_appearance(window, |_, window, cx| {
                 ui::set_theme(window, cx);
             }),
@@ -88,6 +107,7 @@ impl Motto {
             }),
         ];
         let mut this = Self {
+            worktrees,
             projects: Projects::load(data_dir()),
             opened: vec![],
             current: None,
@@ -275,7 +295,7 @@ impl Motto {
         let Some(open) = self.current() else { return };
         match self.screen {
             Screen::Flows => open.flows.update(cx, |flows, cx| flows.focus(window, cx)),
-            Screen::Diagrams => {}
+            Screen::Diagrams | Screen::Worktrees => {}
             Screen::Context => open
                 .context
                 .update(cx, |editor, cx| editor.focus(window, cx)),
@@ -306,6 +326,18 @@ impl Motto {
                 .flows
                 .clone()
                 .update(cx, |flows, cx| flows.refresh(window, cx)),
+            (Screen::Worktrees, _) => {
+                let there = |folder: &&PathBuf| !self.missing.contains(*folder);
+                let projects = self.projects.folders().iter().filter(there);
+                let projects = projects
+                    .filter_map(|folder| match self.find(folder) {
+                        Some(open) => Some((open.project.clone(), Some(open.flows.clone()))),
+                        None => Some((Project::open(folder).ok()?, None)),
+                    })
+                    .collect();
+                self.worktrees
+                    .update(cx, |worktrees, cx| worktrees.show(projects, cx));
+            }
             (Screen::Diagrams, open) => {
                 let project = open.map(|open| open.project.clone());
                 self.diagrams
@@ -353,6 +385,7 @@ impl Motto {
         let accent = cx.theme().sidebar_accent;
         let current = self.current();
         let on_diagrams = self.screen == Screen::Diagrams;
+        let on_worktrees = self.screen == Screen::Worktrees;
         let blank = current.is_some_and(|open| open.flows.read(cx).is_blank());
         let on_new = self.screen == Screen::Flows && blank;
         v_flex()
@@ -393,6 +426,14 @@ impl Motto {
                             .when(on_diagrams, |row| row.bg(accent))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show(Screen::Diagrams, window, cx)
+                            })),
+                    )
+                    .child(
+                        ui::row("worktrees", "git-branch", "Worktrees")
+                            .toggled(on_worktrees)
+                            .when(on_worktrees, |row| row.bg(accent))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show(Screen::Worktrees, window, cx)
                             })),
                     ),
             )
@@ -702,6 +743,7 @@ impl Render for Motto {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match self.current() {
             _ if self.screen == Screen::Diagrams => self.diagrams.clone().into_any_element(),
+            _ if self.screen == Screen::Worktrees => self.worktrees.clone().into_any_element(),
             None => v_flex()
                 .size_full()
                 .child(
@@ -726,7 +768,7 @@ impl Render for Motto {
                 )
                 .into_any_element(),
             Some(open) => match self.screen {
-                Screen::Diagrams | Screen::Flows => open.flows.clone().into_any_element(),
+                Screen::Diagrams | Screen::Worktrees | Screen::Flows => open.flows.clone().into_any_element(),
                 Screen::Context => v_flex()
                     .size_full()
                     .child(

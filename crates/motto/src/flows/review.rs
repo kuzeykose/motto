@@ -114,7 +114,7 @@ impl Flows {
         if patches.is_empty() {
             return;
         }
-        let folder = self.project.folder.clone();
+        let folder = self.project_here().files;
         let task = cx.background_spawn(async move {
             let undone: Vec<_> = patches
                 .into_iter()
@@ -140,9 +140,17 @@ impl Flows {
 
     /// Why files cannot be touched right now.
     fn hands_off(&self) -> Option<&'static str> {
-        let works = self.chats.iter().any(|c| c.state() == Some(State::Running));
-        if works {
-            Some("Wait until no chat in this project is working")
+        if let Some(place) = &self.place.shown {
+            if place.is_removed() {
+                return Some("This chat's worktree was removed. It comes back when you reply.");
+            }
+            if self.shown_state() == Some(State::Running) {
+                return Some("Wait until this chat is done");
+            }
+            return self.review.busy.then_some("One moment");
+        }
+        if self.folder_in_use() {
+            Some("Wait until no chat is working in the project folder")
         } else {
             self.review.busy.then_some("One moment")
         }
@@ -154,7 +162,7 @@ impl Flows {
         }
         self.review.busy = true;
         self.review.said = None;
-        let project = self.project.clone();
+        let project = self.project_here();
         let of = patch.clone();
         let task = cx.background_spawn(async move {
             let result = undo::undo(&project, &of, &paths, redo);
@@ -170,6 +178,7 @@ impl Flows {
                 if let Err(problem) = result {
                     this.review.said = Some((patch, Err(problem)));
                 }
+                this.read_place(cx);
                 cx.notify();
             });
         })
@@ -248,7 +257,7 @@ impl Flows {
             message.set_value("", window, cx);
             message.focus(window, cx);
         });
-        let folder = self.project.folder.clone();
+        let folder = self.project_here().files;
         let of = patch.clone();
         let task = cx.background_spawn(async move { repository::message(&folder, &request, &of) });
         cx.spawn_in(window, async move |this, cx| {
@@ -283,7 +292,7 @@ impl Flows {
         };
         draft.committing = true;
         self.review.said = None;
-        let folder = self.project.folder.clone();
+        let folder = self.project_here().files;
         let task =
             cx.background_spawn(async move { repository::commit(&folder, &paths, &message) });
         cx.spawn(async move |this, cx| {

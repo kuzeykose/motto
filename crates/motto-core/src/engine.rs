@@ -17,7 +17,7 @@ use crate::expr;
 use crate::flow::{AgentStep, END, EdgeKind, Flow, ManagerStep, Step};
 use crate::history::{self, Session, Thread, Turn};
 use crate::project::Project;
-use crate::undo;
+use crate::{undo, worktrees};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -67,6 +67,10 @@ pub enum Event {
         seconds: u64,
         /// The agent's own conversation, if a later reply can go on with it.
         session: Option<String>,
+    },
+    /// The chat has its own worktree, and work starts in it.
+    Placed {
+        branch: String,
     },
     /// What this turn changed in the folder so far. The lines themselves are in `patch`.
     Changed {
@@ -166,6 +170,8 @@ pub struct Job {
     pub input: String,
     /// The saved run this replies to. Its agents go on with their own conversations.
     pub continues: Option<String>,
+    /// Whether a new run gets its own worktree. A reply goes on where the run was.
+    pub worktree: bool,
 }
 
 /// Runs a flow to its end. Blocks, so call it from its own thread.
@@ -176,6 +182,7 @@ pub fn run(job: &Job, runner: &dyn Runner, control: &Control, sink: Sink) {
         project,
         input,
         continues,
+        worktree,
     } = job;
     let opened = match continues {
         Some(id) => open_run_folder(project, id),
@@ -200,27 +207,11 @@ pub fn run(job: &Job, runner: &dyn Runner, control: &Control, sink: Sink) {
         .append(true)
         .open(folder.join("events.jsonl"));
     let log = Mutex::new(log.ok());
-    let patch = folder.join(format!("changes-{}.diff", thread.turns.len() + 1));
-    let watch = flow
-        .writes()
-        .then(|| Watch::start(project, patch))
-        .flatten();
     let sink = |event: Event| {
         if let Some(log) = log.lock().unwrap().as_mut()
             && let Ok(line) = serde_json::to_string(&event)
         {
             let _ = writeln!(log, "{line}");
-        }
-        sink(event)
-    };
-    // Whoever has to answer a question, or reads the result, sees what changed first.
-    let sink = |event: Event| {
-        if matches!(event, Event::ApprovalNeeded { .. } | Event::Finished { .. })
-            && let Some(watch) = &watch
-            && let Ok(files) = watch.changes()
-        {
-            let patch = watch.patch.clone();
-            sink(Event::Changed { files, patch });
         }
         sink(event)
     };
@@ -235,7 +226,41 @@ pub fn run(job: &Job, runner: &dyn Runner, control: &Control, sink: Sink) {
             flow_name: flow.name.clone(),
         });
     }
-
+    let place = match continues {
+        None if *worktree => worktrees::create(project, &folder, input).map(Some),
+        _ => worktrees::enter(project, &folder),
+    };
+    let place = match place {
+        Ok(place) => place,
+        Err(message) => return sink(Event::Finished { ok: false, message }),
+    };
+    let own;
+    let project = match place {
+        Some(place) => {
+            sink(Event::Placed {
+                branch: place.branch,
+            });
+            own = project.working_in(place.files);
+            &own
+        }
+        None => project,
+    };
+    let patch = folder.join(format!("changes-{}.diff", thread.turns.len() + 1));
+    let watch = flow
+        .writes()
+        .then(|| Watch::start(project, patch))
+        .flatten();
+    // Whoever has to answer a question, or reads the result, sees what changed first.
+    let sink = |event: Event| {
+        if matches!(event, Event::ApprovalNeeded { .. } | Event::Finished { .. })
+            && let Some(watch) = &watch
+            && let Ok(files) = watch.changes()
+        {
+            let patch = watch.patch.clone();
+            sink(Event::Changed { files, patch });
+        }
+        sink(event)
+    };
     let mut run = Run {
         flow,
         flow_id,
@@ -457,12 +482,17 @@ impl Run<'_> {
             parts.push(part);
         }
         parts.reverse();
-        let run = self.folder.file_name().unwrap_or_default();
+        let run = match self.project.in_worktree() {
+            true => self.folder.display().to_string(),
+            false => format!(
+                ".motto/runs/{}",
+                self.folder.file_name().unwrap_or_default().display()
+            ),
+        };
         format!(
             "<earlier_in_this_conversation>\nOther agents may have given these answers. \
-             The whole conversation is in .motto/runs/{}/.\n\n{}\n\
+             The whole conversation is in {run}/.\n\n{}\n\
              </earlier_in_this_conversation>\n\nThe person now replied. Your task:\n\n",
-            run.to_string_lossy(),
             parts.join("\n\n"),
         )
     }
@@ -704,12 +734,12 @@ impl Run<'_> {
         let mut request = Request {
             agent: task.agent,
             prompt: task.prompt,
-            folder: self.project.folder.clone(),
+            folder: self.project.files.clone(),
             access: task.access,
             model: task.model,
             session: task.session,
         };
-        let root = format!("{}/", self.project.folder.display());
+        let root = format!("{}/", self.project.files.display());
         let ask = |request: &Request| {
             let mut worked = false;
             let cancelled = || self.control.is_cancelled();
@@ -1047,6 +1077,7 @@ pub(crate) mod tests {
             project: project.clone(),
             input: "the request".into(),
             continues: None,
+            worktree: false,
         };
         play_job(&job, approve, &Fake(answer))
     }
@@ -1303,6 +1334,7 @@ pub(crate) mod tests {
             project: project.clone(),
             input: input.into(),
             continues: run.map(Into::into),
+            worktree: false,
         }
     }
 
