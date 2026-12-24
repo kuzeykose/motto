@@ -151,12 +151,12 @@ impl Flows {
     /// The diagrams. Pressing one picks it for the next message.
     fn home_diagrams(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (border, primary) = (theme.border, theme.primary);
+        let (border, primary) = (theme.border, theme.primary.opacity(0.45));
         let cards: Vec<_> = self
             .choices
             .iter()
             .map(|choice| {
-                let on = choice.name == self.selected;
+                let on = self.direct.is_none() && choice.name == self.selected;
                 let name = choice.name.clone();
                 Button::new(SharedString::from(format!("home-diagram-{name}")))
                     .accessibility_label(format!("Use {}", choice.title))
@@ -167,7 +167,7 @@ impl Flows {
                     .p_0()
                     .rounded(px(10.))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select(name.clone(), window, cx);
+                        this.aim(name.clone(), window, cx);
                         this.focus(window, cx);
                     }))
                     .child(

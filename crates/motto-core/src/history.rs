@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::agents::{AgentKind, Progress};
 use crate::changes::Change;
+use crate::direct::{self, Direct};
 use crate::engine::{self, End};
 use crate::flow::{Edge, EdgeKind, Flow, Step};
 use crate::project::Project;
@@ -699,7 +700,7 @@ pub fn thread(project: &Project, id: &str) -> Option<Thread> {
         return None;
     }
     let journal = fs::read_to_string(project.journal_path()).unwrap_or_default();
-    let mut flow = read_info(&folder).flow_id.unwrap_or_default();
+    let mut flow = direct::family(&read_info(&folder).flow_id.unwrap_or_default());
     let mut thread = Thread {
         turns: vec![Turn {
             request: request(&folder, &journal, id),
@@ -714,7 +715,7 @@ pub fn thread(project: &Project, id: &str) -> Option<Thread> {
         let number = event["task"].as_u64().map(|n| n as usize);
         match event["event"].as_str() {
             Some("asked") => {
-                flow = text("flow_id").unwrap_or_default();
+                flow = direct::family(&text("flow_id").unwrap_or_default());
                 thread.turns.push(Turn {
                     request: text("text").unwrap_or_default(),
                     result: None,
@@ -838,6 +839,9 @@ fn find_flow(
 ) -> (Option<String>, Result<Flow, String>) {
     let read = |id: &str| fs::read_to_string(project.flow_path(id)).ok();
     if let Some(id) = id {
+        if let Some(direct) = Direct::parse(id) {
+            return (Some(id.into()), Ok(direct.flow(name)));
+        }
         return match Some(id)
             .filter(|id| !id.contains(['/', '\\']))
             .and_then(read)

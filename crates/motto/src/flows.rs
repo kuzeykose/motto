@@ -5,6 +5,7 @@ mod changed;
 mod home;
 mod mention;
 mod panel;
+mod pick;
 mod place;
 mod plain;
 mod review;
@@ -23,6 +24,7 @@ use gpui_component::input::{EditorState, InputContent, InputEvent, TextareaState
 use gpui_component::{h_resizable, resizable_panel};
 use motto_core::agents::{AgentKind, CliRunner, Progress};
 use motto_core::changes::Change;
+use motto_core::direct::Direct;
 use motto_core::engine::{self, Control, Event, Job};
 use motto_core::flow::{Edge, EdgeKind};
 use motto_core::history::{self, Item, Listing, Past};
@@ -166,6 +168,12 @@ pub struct Flows {
     shared: String,
     choices: Vec<Choice>,
     selected: String,
+    /// The one model that gets the message instead of the picked diagram.
+    direct: Option<Direct>,
+    /// Whether the list of who can answer is open.
+    picking: bool,
+    /// Whose models that list shows.
+    picking_from: AgentKind,
     /// The picked diagram.
     sheet: Entity<Sheet>,
     /// What only this flow's agents read.
@@ -227,6 +235,7 @@ impl Flows {
         });
         let _subscriptions = vec![
             cx.observe(&sheet, |_, _, cx| cx.notify()),
+            cx.observe(&models, |_, _, cx| cx.notify()),
             cx.subscribe(&context, |this, context, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = context.read(cx).value().to_string();
@@ -253,6 +262,9 @@ impl Flows {
             models,
             shared: String::new(),
             selected: String::new(),
+            direct: None,
+            picking: false,
+            picking_from: AgentKind::Claude,
             sheet,
             context,
             input,
@@ -346,9 +358,8 @@ impl Flows {
         let name = if has(&self.selected) {
             self.selected.clone()
         } else {
-            match self.choices.first() {
-                Some(_) if has("router") => "router".into(),
-                Some(first) => first.name.clone(),
+            match self.auto() {
+                Some(name) => name.to_owned(),
                 None => return cx.notify(),
             }
         };
@@ -359,7 +370,7 @@ impl Flows {
     pub fn use_diagram(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh(window, cx);
         self.new_chat(window, cx);
-        self.select(name, window, cx);
+        self.aim(name, window, cx);
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -466,10 +477,11 @@ impl Flows {
         if known.is_none() {
             draft = InputContent::new(draft.text().clone());
         }
-        if let Some(name) = known.or(flow) {
-            self.select(name, window, cx);
+        if let Some(target) = known.or(flow) {
+            self.aim(target, window, cx);
         }
         self.mention = None;
+        self.picking = false;
         self.input.update(cx, |input, cx| {
             let end = draft.text().len();
             input.set_value(draft, window, cx);
@@ -492,13 +504,15 @@ impl Flows {
     /// Shows the project's main page.
     pub fn home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asked += 1;
-        self.go(Shown::Home, None, window, cx);
+        let target = self.for_new_chat(cx);
+        self.go(Shown::Home, target, window, cx);
     }
 
     /// Shows an empty conversation.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asked += 1;
-        self.go(Shown::Blank, None, window, cx);
+        let target = self.for_new_chat(cx);
+        self.go(Shown::Blank, target, window, cx);
         self.focus(window, cx);
     }
 
@@ -547,7 +561,9 @@ impl Flows {
                 if this.asked != sequence {
                     return;
                 }
-                let flow = past.flow_id.clone();
+                // Its diagram may be gone.
+                let auto = this.auto().map(str::to_owned);
+                let flow = past.flow_id.clone().or(auto);
                 let mut items = past.items.iter();
                 let replied = items.any(|i| matches!(i, Item::Request { .. }));
                 let past = Shown::Past(Box::new((past.id.clone(), RunView::saved(past))));
@@ -565,6 +581,9 @@ impl Flows {
 
     /// Sends what is in the message box.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown_state().is_none() {
+            self.read_call(window, cx);
+        }
         let input = self.message(cx);
         if self.send(input, window, cx) {
             self.input
@@ -574,9 +593,10 @@ impl Flows {
 
     /// Runs the flow, as a reply when a run is in the conversation. Says whether it could.
     fn send(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Ok(flow) = self.sheet.read(cx).flow().cloned() else {
+        let Some(flow) = self.target_flow(cx) else {
             return false;
         };
+        let target = self.target();
         if self.shown_state().is_some() || input.is_empty() {
             return false;
         }
@@ -585,7 +605,7 @@ impl Flows {
         let flow_name = flow.name.clone();
         let job = Job {
             flow,
-            flow_id: self.selected.clone(),
+            flow_id: target.clone(),
             project: self.project.clone(),
             input: input.clone(),
             continues: continues.clone(),
@@ -606,12 +626,12 @@ impl Flows {
         let run = match earlier.filter(|_| continues.is_some()) {
             Some(mut run) => {
                 run.reply(input, &flow_name);
-                run.flow = Some(self.selected.clone());
+                run.flow = Some(target);
                 run.flow_name = flow_name;
                 run
             }
             None => RunView {
-                flow: Some(self.selected.clone()),
+                flow: Some(target),
                 first_flow: flow_name.clone(),
                 flow_name,
                 request: input,

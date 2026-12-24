@@ -584,14 +584,13 @@ impl Flows {
             1 => "Send 1 comment".to_owned(),
             n => format!("Send {n} comments"),
         };
-        let why =
-            match self.shown_state() {
-                Some(State::Waiting) => Some("Answer the question in the chat first"),
-                Some(_) => Some("Wait until this chat is done"),
-                None => self.sheet.read(cx).flow().err().map(
-                    |_| "The picked diagram has a mistake. Pick another one in the message box.",
-                ),
-            };
+        let why = match self.shown_state() {
+            Some(State::Waiting) => Some("Answer the question in the chat first"),
+            Some(_) => Some("Wait until this chat is done"),
+            None => self.target_flow(cx).is_none().then_some(
+                "The picked diagram has a mistake. Pick another one in the message box.",
+            ),
+        };
         Some(
             Button::new("send-comments")
                 .label(label)
@@ -599,7 +598,7 @@ impl Flows {
                 .primary()
                 .disabled(why.is_some())
                 .tooltip(why.map_or_else(
-                    || format!("Reply with them to {}", self.selected),
+                    || format!("Reply with them to {}", self.target_name(cx)),
                     str::to_owned,
                 ))
                 .on_click(cx.listener(|this, _, window, cx| this.send_comments(window, cx))),

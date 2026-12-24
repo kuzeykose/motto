@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agents::{Access, AgentKind, Progress, Reply, Request, Runner};
 use crate::changes::{Change, Watch};
+use crate::direct;
 use crate::expr;
 use crate::flow::{AgentStep, END, EdgeKind, Flow, ManagerStep, Step};
 use crate::history::{self, Session, Thread, Turn};
@@ -276,7 +277,7 @@ pub fn run(job: &Job, runner: &dyn Runner, control: &Control, sink: Sink) {
             thread
                 .sessions
                 .into_iter()
-                .filter(|((flow, ..), _)| flow == flow_id)
+                .filter(|((flow, ..), _)| *flow == direct::family(flow_id))
                 .map(|((_, step, agent), session)| ((step, agent), session))
                 .collect(),
         ),
@@ -1010,6 +1011,7 @@ pub fn spawn(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::direct::Direct;
     use crate::library::STARTER_FLOWS;
     use crate::project::tests::temporary;
 
@@ -1383,6 +1385,45 @@ pub(crate) mod tests {
             shape,
             ["task 0", "move", "answer 1", "second", "task 1", "move"]
         );
+    }
+
+    #[test]
+    fn another_model_goes_on_with_the_same_conversation() {
+        let project = temporary("engine-direct");
+        let agents = Agents::default();
+        let ask = |id: &str, input: &str, run: Option<&str>| {
+            let job = Job {
+                flow: Direct::parse(id).unwrap().flow("Claude"),
+                flow_id: id.into(),
+                project: project.clone(),
+                input: input.into(),
+                continues: run.map(Into::into),
+                worktree: false,
+            };
+            play_job(&job, true, &agents)
+        };
+        let (events, _) = ask("one:claude", "first", None);
+        assert!(matches!(
+            events.last(),
+            Some(Event::Finished { ok: true, .. })
+        ));
+        let id = only_run(&project);
+        ask("one:claude:opus", "second", Some(&id));
+        ask("one:grok", "third", Some(&id));
+        ask("one:claude", "fourth", Some(&id));
+
+        let asked = agents.asked.lock().unwrap();
+        let sessions: Vec<_> = asked.iter().map(|a| a.session.as_deref()).collect();
+        assert_eq!(sessions, [None, Some("s1"), None, Some("s1")]);
+        assert_eq!(asked[1].model.as_deref(), Some("opus"));
+        assert!(asked[2].prompt.contains("first") && asked[2].prompt.contains("answer 2"));
+        assert!(asked[3].prompt.contains("answer 3") && !asked[3].prompt.contains("answer 2"));
+        drop(asked);
+
+        ask("one:claude:opus", "fifth", Some(&id));
+        let past = history::load(&project, &id);
+        assert_eq!(past.flow_id.as_deref(), Some("one:claude:opus"));
+        assert!(past.flow.is_ok());
     }
 
     #[test]

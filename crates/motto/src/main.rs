@@ -4,6 +4,7 @@ mod flows;
 mod library;
 mod models;
 mod sheet;
+mod theme;
 mod ui;
 mod usage;
 mod worktrees;
@@ -20,6 +21,7 @@ fn main() {
     let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     app.run(|cx: &mut App| {
         gpui_component::init(cx);
+        theme::init(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-o", OpenFolder, None),
@@ -59,7 +61,7 @@ fn main() {
             ..TitleBar::window_options()
         };
         cx.open_window(options, |window, cx| {
-            ui::set_theme(window, cx);
+            theme::follow_system(window, cx);
             let view = cx.new(|cx| app::Motto::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })

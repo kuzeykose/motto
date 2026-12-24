@@ -88,7 +88,7 @@ impl Motto {
                 },
             ),
             cx.observe_window_appearance(window, |_, window, cx| {
-                ui::set_theme(window, cx);
+                crate::theme::follow_system(window, cx);
             }),
             // Coming back from Finder, a folder may have been restored or removed.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -498,6 +498,7 @@ impl Motto {
         let (to_open, to_remove, to_add) =
             (folder.to_owned(), folder.to_owned(), folder.to_owned());
         let accent = cx.theme().sidebar_accent;
+        let hover = cx.theme().accent;
         let on_home =
             current && self.screen == Screen::Flows && flows.is_some_and(|flows| flows.is_home());
         let missing = self.missing.contains(folder);
@@ -557,7 +558,7 @@ impl Motto {
                     }))
                     .w_full()
                     .rounded(px(8.))
-                    .when(on_home, |d| d.bg(accent))
+                    .when(on_home, |d| d.bg(accent).hover(|d| d.bg(hover)))
                     .child(
                         div().flex_1().min_w_0().child(
                             ui::row_with_hint(
@@ -587,6 +588,8 @@ impl Motto {
 
     fn run_rows(&self, open: &Open, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = cx.theme().sidebar_accent;
+        // The whole row changes, not only the part that is a button.
+        let hover = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
         let on_context = self.screen == Screen::Context;
         let flows = open.flows.read(cx);
@@ -613,7 +616,7 @@ impl Motto {
                 h_flex()
                     .w_full()
                     .rounded(px(8.))
-                    .when(current, |d| d.bg(accent))
+                    .when(current, |d| d.bg(accent).hover(|d| d.bg(hover)))
                     .child(
                         div().flex_1().min_w_0().child(
                             ui::text_row(format!("run-{}", run.id), title)

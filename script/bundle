@@ -4,7 +4,8 @@ set -e
 cd "$(dirname "$0")/.."
 if [ "$1" = "--debug" ]; then kind=debug; cargo build -p motto; else kind=release; cargo build -p motto --release; fi
 app=dist/Motto.app/Contents
-mkdir -p "$app/MacOS"
+mkdir -p "$app/MacOS" "$app/Resources"
+cp assets/Motto.icns "$app/Resources/Motto.icns"
 cp "target/$kind/motto" "$app/MacOS/motto"
 cat > "$app/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -13,6 +14,7 @@ cat > "$app/Info.plist" <<'P'
 <key>CFBundleName</key><string>Motto</string>
 <key>CFBundleIdentifier</key><string>dev.motto.app</string>
 <key>CFBundleExecutable</key><string>motto</string>
+<key>CFBundleIconFile</key><string>Motto</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

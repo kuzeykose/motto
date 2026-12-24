@@ -230,7 +230,14 @@ impl Flows {
     }
 
     fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let flow = self.sheet.read(cx).flow().ok().cloned();
+        let flow = self.target_flow(cx).map(|flow| match self.direct {
+            Some(_) => (
+                flow.name,
+                "Your message goes straight to it. It can read and change your files.".into(),
+            ),
+            None if self.called().is_none() => ("Auto".into(), flow.description),
+            None => (flow.name, flow.description),
+        });
         v_flex()
             .size_full()
             .items_center()
@@ -240,14 +247,14 @@ impl Flows {
             .child(
                 div().text_xl().font_weight(FontWeight::SEMIBOLD).child(
                     flow.as_ref()
-                        .map_or_else(|| self.selected.clone(), |f| f.name.clone()),
+                        .map_or_else(|| self.selected.clone(), |(name, _)| name.clone()),
                 ),
             )
-            .children(flow.map(|f| {
+            .children(flow.map(|(_, about)| {
                 div()
                     .text_center()
                     .text_color(cx.theme().muted_foreground)
-                    .child(f.description.clone())
+                    .child(about)
             }))
             .into_any_element()
     }
@@ -683,7 +690,7 @@ impl Flows {
             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
         };
         let theme = cx.theme();
-        let (border, box_color) = (theme.border, theme.popover);
+        let (border, box_color) = (theme.input, theme.popover);
         v_flex()
             .w_full()
             .when(!self.is_home(), |d| {
@@ -744,20 +751,10 @@ impl Flows {
                 h_flex()
                     .px_3()
                     .gap_1()
-                    .child(
-                        Button::new("diagram")
-                            .icon(Icon::empty().path("icons/workflow.svg"))
-                            .label(self.selected.clone())
-                            .tooltip("The diagram that gets this. Type @ or # to pick another.")
-                            .xsmall()
-                            .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.start_mention(window, cx)),
-                            ),
-                    )
+                    .child(self.pick_button(cx))
                     .children(self.place_button(cx))
                     // The main page has no side panel to show it in.
-                    .when(!self.is_home(), |d| {
+                    .when(!self.is_home() && self.direct.is_none(), |d| {
                         d.child(
                             Button::new("flow-context")
                                 .icon(Icon::empty().path("icons/book-open.svg"))

@@ -69,6 +69,15 @@ fn typed(text: &str, cursor: usize) -> Option<Range<usize>> {
         .then_some(start..cursor)
 }
 
+/// The mention that is the first word of a message, sign included.
+fn first_word(text: &str) -> Option<Range<usize>> {
+    let start = text.len() - text.trim_start().len();
+    let end = text[start..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |i| start + i);
+    typed(text, end)
+}
+
 /// The choices that fit what was typed. A name that starts with it comes first.
 fn fitting(choices: &[Choice], query: &str) -> Vec<usize> {
     let query = query.to_lowercase();
@@ -189,7 +198,7 @@ impl Flows {
         let (text, start) = place(&text, &self.chips(cx), &range, &chip);
         let end = start + chip.len();
         self.mention = None;
-        self.select(name.clone(), window, cx);
+        self.aim(name.clone(), window, cx);
         self.typed = (text.clone(), end + 1);
         self.input.update(cx, |input, cx| {
             let content = InputContent::new(text.clone())
@@ -212,20 +221,18 @@ impl Flows {
         }
     }
 
-    /// Types the `@` for whoever would rather press a button.
-    pub(super) fn start_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismissed = None;
-        self.input.update(cx, |input, cx| {
-            let (text, cursor) = (input.value(), input.cursor());
-            let before = &text[..cursor];
-            if typed(&text, cursor).is_none_or(|range| range.len() > 1) {
-                let word = !before.is_empty() && !before.ends_with(char::is_whitespace);
-                input.insert(if word { " @" } else { "@" }, window, cx);
-            }
-            input.focus(window, cx);
-        });
-        self.typed = Default::default();
-        self.follow_typing(window, cx);
+    /// Takes a diagram's name at the start of a message for a mention, also when it was pasted.
+    pub(super) fn read_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value();
+        if self.chips(cx).is_empty()
+            && let Some(range) = first_word(&text)
+            && let Some(choice) = self
+                .choices
+                .iter()
+                .find(|c| c.name == text[range.start + 1..range.end])
+        {
+            self.assign(choice.name.clone(), range, window, cx);
+        }
     }
 
     /// Moves the highlight. Returns whether the list is open.
@@ -263,7 +270,7 @@ impl Flows {
     pub(super) fn mention_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mention = self.mention.as_ref()?;
         let theme = cx.theme();
-        let accent = theme.accent;
+        let accent = theme.sidebar_accent;
         let rows = mention.hits.iter().enumerate().map(|(row, &hit)| {
             let choice = &self.choices[hit];
             let on = row == mention.at;
@@ -359,6 +366,14 @@ mod tests {
         assert_eq!(typed("me@example.com", 14), None);
         assert_eq!(typed("@router then", 12), None);
         assert_eq!(typed("", 0), None);
+    }
+
+    #[test]
+    fn a_message_can_start_with_a_mention() {
+        assert_eq!(first_word("@compare these"), Some(0..8));
+        assert_eq!(first_word("\n#compare"), Some(1..9));
+        assert_eq!(first_word("ask @compare"), None);
+        assert_eq!(first_word("  "), None);
     }
 
     #[test]

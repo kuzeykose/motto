@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, div, img, px, rgb,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Icon, Sizable, Theme, h_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 use motto_core::agents::AgentKind;
 
 pub fn agent_color(agent: AgentKind) -> Hsla {
@@ -213,39 +213,4 @@ pub fn moves_window(header: gpui::Div) -> gpui::Div {
             window.start_window_move();
         }
     })
-}
-
-/// Follows the system's light or dark mode, with a sidebar darker than the page.
-pub fn set_theme(window: &mut Window, cx: &mut App) {
-    Theme::change(window.appearance(), Some(window), cx);
-    Theme::update(cx, |theme| {
-        if theme.is_dark() {
-            // Not quite black, so the parts and the lines between them can be told apart.
-            theme.background = rgb(0x161616).into();
-            theme.sidebar = rgb(0x1e1e1e).into();
-            theme.popover = rgb(0x202020).into();
-            theme.border = rgb(0x3a3a3a).into();
-            theme.sidebar_accent = rgb(0x303030).into();
-            theme.secondary = rgb(0x2b2b2b).into();
-            theme.secondary_hover = rgb(0x353535).into();
-            theme.accent = rgb(0x303030).into();
-        } else {
-            theme.background = rgb(0xf8f8f8).into();
-            theme.sidebar = rgb(0xe9e9e9).into();
-            // Dark enough to show next to the sidebar too.
-            theme.border = rgb(0xd4d4d4).into();
-            theme.sidebar_accent = rgb(0xd9d9d9).into();
-            theme.secondary = rgb(0xebebeb).into();
-            theme.secondary_hover = rgb(0xe0e0e0).into();
-            theme.accent = rgb(0xe0e0e0).into();
-        }
-        // The text editors have a background of their own. They look the same as the page.
-        let background = theme.background;
-        let editors = std::sync::Arc::make_mut(&mut theme.highlight_theme);
-        editors.style.editor_background = Some(background);
-        // Buttons read these copies.
-        theme.tokens.secondary = theme.secondary.into();
-        theme.tokens.secondary_hover = theme.secondary_hover.into();
-        theme.tokens.accent = theme.accent.into();
-    });
 }

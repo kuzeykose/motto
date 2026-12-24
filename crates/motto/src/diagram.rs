@@ -48,7 +48,7 @@ pub fn thumbnail(flow: &Flow, cx: &App) -> impl IntoElement + use<> {
             let color = match flow.steps.get(id) {
                 Some(Step::Agent(s)) => agent_color(s.agent),
                 Some(Step::Manager(s)) => agent_color(s.agent),
-                Some(Step::Choice(_) | Step::Approval(_)) => theme.warning,
+                Some(Step::Choice(_) | Step::Approval(_)) => theme.magenta,
                 Some(Step::Parallel(_)) => theme.muted_foreground,
                 None => theme.border,
             };
@@ -80,7 +80,8 @@ pub fn thumbnail(flow: &Flow, cx: &App) -> impl IntoElement + use<> {
                     at((rect.x, rect.y)),
                     at((rect.x + rect.w, rect.y + rect.h)),
                 );
-                window.paint_quad(fill(bounds, *color).corner_radii(px(3.)));
+                // Softer than in the diagram itself, because here whole blocks have the color.
+                window.paint_quad(fill(bounds, color.opacity(0.7)).corner_radii(px(3.)));
             }
         },
     )
@@ -289,12 +290,12 @@ fn node(
                 s.workers.len()
             ),
         ),
-        Step::Choice(_) => (theme.warning, "First true condition wins".into()),
+        Step::Choice(_) => (theme.magenta, "First true condition wins".into()),
         Step::Parallel(s) => (
             theme.muted_foreground,
             format!("{} at the same time", s.branches.len()),
         ),
-        Step::Approval(_) => (theme.warning, "Waits for you".into()),
+        Step::Approval(_) => (theme.magenta, "Waits for you".into()),
     };
     let status = match state {
         Some(State::Running) => "running",

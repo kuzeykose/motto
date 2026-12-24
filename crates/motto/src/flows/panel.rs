@@ -10,7 +10,13 @@ use crate::ui;
 
 impl Flows {
     pub(super) fn side_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let body = match self.tab {
+        // One model has no diagram to show, edit or tell something.
+        let direct = self.direct.is_some();
+        let shown = match self.tab {
+            Tab::Diagram | Tab::Edit | Tab::Context if direct => Tab::Changes,
+            tab => tab,
+        };
+        let body = match shown {
             Tab::Diagram => self.diagram_tab(cx),
             Tab::Changes => self.changes_tab(cx),
             Tab::History => self.history_tab(cx),
@@ -40,7 +46,8 @@ impl Flows {
         let problem = self
             .save_error
             .clone()
-            .or_else(|| self.sheet.read(cx).problem());
+            .or_else(|| self.sheet.read(cx).problem())
+            .filter(|_| !direct);
         v_flex()
             .size_full()
             .border_l_1()
@@ -61,16 +68,16 @@ impl Flows {
                             ("Edit", Tab::Edit),
                             ("Context", Tab::Context),
                         ]
+                        .into_iter()
+                        .filter(|(_, tab)| !direct || matches!(tab, Tab::Changes | Tab::History))
                         .map(|(label, tab)| {
-                            ui::tab(label, self.tab == tab)
-                                .small()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.show_tab(tab, window, cx)
-                                }))
+                            ui::tab(label, shown == tab).small().on_click(cx.listener(
+                                move |this, _, window, cx| this.show_tab(tab, window, cx),
+                            ))
                         }),
                     )
                     .child(div().flex_1())
-                    .child(ui::note(self.selected.clone(), cx).truncate()),
+                    .child(ui::note(self.target_name(cx), cx).truncate()),
             )
             .children(problem.map(|problem| ui::problem(problem, cx)))
             .child(body)

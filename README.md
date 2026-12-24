@@ -75,8 +75,14 @@ The **History** tab lists every agent the chat called, by diagram: the model, ho
 it went, and why the flow moved on. Press a call to read what was asked and answered.
 
 Press **New chat** to start another. Type `@` or `#` in the message box to pick
-the diagram that gets the message. It stays picked until you pick another. The panel on the right shows the flow as a diagram,
-its file, and its context.
+the diagram that gets the message. Its name shows under the message box, and replies go to it too,
+until you pick another or go back to **Auto**. A new chat always starts on **Auto**. The panel on the right shows the flow as a diagram, its file, and
+its context.
+
+**Auto** under the message box means that the `router` diagram decides who works. Press it to pick Claude,
+ChatGPT or Grok, and one of their models, instead. The message then goes straight to that model,
+which can read and change your files. You can switch at any point in a chat. Another model of the
+same agent goes on with the same conversation, and another agent reads what was said first.
 
 ## The project folder
 

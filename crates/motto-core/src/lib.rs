@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod changes;
+pub mod direct;
 pub mod engine;
 pub mod expr;
 pub mod flow;
