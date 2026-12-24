@@ -17,7 +17,7 @@ next = "build"
 
 [steps.build]
 type = "agent"
-agent = "claude"
+agent = "chatgpt"
 access = "auto"        # needs to run cargo
 prompt = """
 Build this feature by following the plan. Run every check in the shared context and fix what fails.
