@@ -1,0 +1,40 @@
+name = "Compare"
+description = "Asks all three at the same time, then merges the answers."
+start = "ask_all"
+
+[steps.ask_all]
+type = "parallel"
+branches = ["claude", "chatgpt", "grok"]
+next = "merge"
+on_error = "merge"     # still merge if one of them fails
+
+[steps.claude]
+type = "agent"
+agent = "claude"
+prompt = "{{input}}"
+
+[steps.chatgpt]
+type = "agent"
+agent = "chatgpt"
+prompt = "{{input}}"
+
+[steps.grok]
+type = "agent"
+agent = "grok"
+prompt = "{{input}}"
+
+[steps.merge]
+type = "agent"
+agent = "claude"
+prompt = """
+Three agents answered the same question. Give the best single answer, and say where they disagree.
+An empty answer means that agent failed.
+
+Question: {{input}}
+
+Claude: {{claude.output}}
+
+ChatGPT: {{chatgpt.output}}
+
+Grok: {{grok.output}}
+"""

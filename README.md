@@ -1,0 +1,172 @@
+# Motto
+
+A native macOS app (Rust and [GPUI](https://gpui.rs)) that runs Claude, ChatGPT and Grok
+together in each of your project folders, and lets you write flows that decide which agent
+goes next.
+
+## Run it
+
+```bash
+./script/bundle && open dist/Motto.app
+```
+
+Motto drives the command line agents you already have, with the sign-ins they already have. It never sees a key.
+
+| Agent | Uses | Sign in with |
+| --- | --- | --- |
+| Claude | `claude` | `claude` |
+| ChatGPT | `codex`, from your PATH or inside ChatGPT.app | the ChatGPT app, or `codex login` |
+| Grok | `grok` | `grok login` |
+
+## Projects
+
+A project is any folder. The sidebar lists the ones you have opened, and the folder icon next to
+**Projects** adds another. Click a project to see its main page: a box to start a chat, its chats
+and how each one stands, its diagrams, and its shared context.
+
+A project can have many chats, and several can work at the same time. A chat keeps going while you
+look at something else, and the dot next to its name turns yellow
+when it needs your answer.
+
+A chat reads like a conversation: your request, the steps of the diagram, and the answer. While it
+works you see each step live: the files an agent reads and edits, the commands it runs, and what it
+says. Press a step to see all of its work. When the diagram is done, its steps fold into one line.
+
+When a message changed files, a card under the answer lists them with the lines added and removed.
+Press **View changes**, or a file, to read the lines in the **Changes** tab. Motto compares the
+folder before and after, with git but without touching the project's own repository. So whatever else
+changes the folder at the same time, such as you or another chat, is counted too.
+
+- **Undo** puts the files back as they were before the message, all of them on the card or one file in
+  the **Changes** tab. **Redo** brings the changes back. Later edits to other lines are kept. When the
+  same lines changed again since, nothing is written and Motto says which file is in the way. Agents
+  hear what was undone with your next reply.
+- **Comment** on a line by pressing it in the **Changes** tab. **Send comments** sends all of them as
+  one reply.
+- **Commit** shows up when the project has a git repository. It commits only the files on the card,
+  as they are now, to the current branch. Claude's Haiku model suggests the message, and you can
+  change it first. Nothing is pushed.
+
+Undo and commit wait until no chat in the project is working.
+Reply to go on with it: the flow runs again with your reply, and each agent remembers its part.
+An agent that missed something reads it first, so you can also send a reply to another flow.
+The **History** tab lists every agent the chat called, by diagram: the model, how long it took, how
+it went, and why the flow moved on. Press a call to read what was asked and answered.
+
+Press **New chat** to start another. Type `@` or `#` in the message box to pick
+the diagram that gets the message. It stays picked until you pick another. The panel on the right shows the flow as a diagram,
+its file, and its context.
+
+## The project folder
+
+Opening a folder adds `.motto/` to it:
+
+- `CONTEXT.md`: this project's shared context, which its agents read before each task. Edit it under
+  the project in the sidebar.
+- `flows/<flow>.toml`: diagrams that only this project has. One with the same name as a library
+  diagram is used instead of it.
+- `flows/<flow>.md`: the flow's own context, which only its agents read (optional)
+- `runs/`: every answer, image and decision of each run (ignored by git)
+- `journal.md`: one line per run, so later agents can find earlier work (ignored by git)
+
+## Diagrams
+
+**Diagrams** in the sidebar is a library that every project uses. A project uses the library's
+diagram itself, not a copy, so one change reaches every project. Open a diagram to edit it, start a
+run with it, or give a project its own copy to change. A diagram that only one project has can move
+to the library.
+
+Click an agent in any diagram to pick the agent and model it uses. The lists come from the agents'
+own command line tools. **Default** leaves the choice to the tool's own settings. In the file this is:
+
+```toml
+agent = "claude"
+model = "opus"
+```
+
+The library is in `~/Library/Application Support/Motto/diagrams`. Removed diagrams are kept in its
+`removed` folder.
+
+## How a flow decides what is next
+
+```mermaid
+flowchart TD
+    start([Request]) --> step[Run the step]
+    step --> kind{Step type}
+    kind -->|agent, manager, parallel| ok{Did it work?}
+    ok -->|yes| next[Go to next]
+    ok -->|no, has on_error| error[Go to on_error]
+    ok -->|no| failed([Run fails])
+    kind -->|choice| cond{First true if}
+    cond -->|found| when[Go to its next]
+    cond -->|none| default[Go to default]
+    kind -->|approval| you{You}
+    you -->|approve| next
+    you -->|no| reject[Go to on_reject]
+    next & error & when & default & reject --> more{Is it end?}
+    more -->|no| step
+    more -->|yes| done([Done])
+```
+
+A missing `next`, or `next = "end"`, finishes the run. `max_steps` (30 unless you set it) stops endless loops.
+
+| Step type | What it does |
+| --- | --- |
+| `agent` | Gives one agent one task |
+| `choice` | Takes the first `when` whose `if` is true, else `default` |
+| `parallel` | Runs several agent steps at the same time |
+| `manager` | One agent hands out work to the others, round by round |
+| `approval` | Waits for you |
+
+### Conditions
+
+```toml
+[steps.good_enough]
+type = "choice"
+when = [
+  { if = "review.json.pass == true", next = "end" },
+  { if = "code.runs < 3 and code.ok", next = "code" },
+]
+default = "ask_me"
+```
+
+Conditions and `{{templates}}` can use `input`, and for each step:
+
+- `step.output`: its answer
+- `step.json.*`: fields of the first JSON object in the answer
+- `step.ok`: whether it worked
+- `step.runs`: how many times it has run since your last message
+- `step.files`: images it made
+
+Operators: `==` `!=` `<` `<=` `>` `>=` `contains` `and` `or` `not` and parentheses.
+
+### What agents remember
+
+Each agent step and manager keeps its own conversation for the whole run, through loops and
+replies. A manager's workers start fresh with every task. If a tool has deleted a conversation,
+the agent starts a new one that reads what was said so far.
+
+### Access
+
+Nobody can answer permission prompts during a run, so each step says what its agent may do:
+
+- `read` (default): read the folder and search the web
+- `edit`: also change files in the folder
+- `auto`: also run other commands, each checked by that vendor's automatic reviewer
+
+Parallel steps share one folder, so do not let two of them edit the same files.
+
+## Code
+
+- `crates/motto-core`: flows, conditions, diagram layout, agent CLIs and the engine. No UI.
+- `crates/motto`: the GPUI app.
+
+```bash
+cargo test -p motto-core
+```
+
+Run a flow without the app:
+
+```bash
+cargo run -p motto-core --bin motto-run -- <folder> <flow> "<request>" [run to reply to]
+```

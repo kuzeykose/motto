@@ -1,0 +1,68 @@
+name = "Build a feature"
+description = "Claude plans and builds, ChatGPT reviews, and bugs go back to Claude."
+start = "plan"
+
+[steps.plan]
+type = "agent"
+agent = "claude"
+prompt = """
+Plan this feature. Read the code first. Do not write code yet.
+Give: the behaviour, the files to change, how old data keeps working, the tests to add, and what you
+leave out. Keep it under 60 lines.
+
+Feature:
+{{input}}
+"""
+next = "build"
+
+[steps.build]
+type = "agent"
+agent = "claude"
+access = "auto"        # needs to run cargo
+prompt = """
+Build this feature by following the plan. Run every check in the shared context and fix what fails.
+End with the files you changed, the result of each check, and anything you did not do.
+
+Feature:
+{{input}}
+
+Plan:
+{{plan.output}}
+
+Review of your last try. Empty the first time. Fix each problem that is real:
+{{review.output}}
+"""
+next = "review"
+on_error = "ask_me"
+
+[steps.review]
+type = "agent"
+agent = "chatgpt"
+prompt = """
+Review the code that was just written for this feature. You can only read, so do not run cargo.
+Report only real problems: bugs, missing requirements, broken old behaviour. No style remarks.
+Give file and line, and how it fails.
+Reply with only JSON: {"pass": true or false, "problems": ["..."]}
+pass is true when there are no problems.
+
+Feature:
+{{input}}
+
+What the author says they did:
+{{build.output}}
+"""
+next = "good_enough"
+
+[steps.good_enough]
+type = "choice"
+when = [
+  { if = "review.json.pass == true", next = "end" },
+  { if = "build.runs < 3", next = "build" },
+]
+default = "ask_me"
+
+[steps.ask_me]
+type = "approval"
+message = "Still not clean after {{build.runs}} tries. Try once more?"
+next = "build"
+on_reject = "end"

@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/motto-core", "crates/motto"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+# Rendering and markdown layout are too slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

@@ -1,0 +1,85 @@
+name = "Router"
+description = "Sorts the request, then sends it to the agent that suits it."
+start = "triage"
+
+[steps.triage]
+type = "agent"
+agent = "claude"
+prompt = """
+Sort this request. Reply with only JSON: {"kind": "...", "why": "..."}
+kind is one of:
+- "research": needs facts from the web
+- "image": wants a picture
+- "code": wants code written or changed
+- "daily": anything else
+
+Request: {{input}}
+"""
+next = "route"
+
+# The first condition that is true decides what is next.
+[steps.route]
+type = "choice"
+when = [
+  { if = 'triage.json.kind == "research"', next = "research" },
+  { if = 'triage.json.kind == "image"', next = "image" },
+  { if = 'triage.json.kind == "code"', next = "code" },
+]
+default = "daily"
+
+[steps.research]
+type = "agent"
+agent = "chatgpt"
+prompt = "Research this on the web. Cite your sources.\n\n{{input}}"
+
+[steps.image]
+type = "agent"
+agent = "chatgpt"
+access = "edit"
+prompt = "$imagegen {{input}}"
+
+[steps.daily]
+type = "agent"
+agent = "grok"
+prompt = "{{input}}"
+
+[steps.code]
+type = "agent"
+agent = "claude"
+access = "edit"
+prompt = """
+{{input}}
+
+If a review is below, fix what it found.
+{{review.output}}
+"""
+next = "review"
+
+[steps.review]
+type = "agent"
+agent = "chatgpt"
+prompt = """
+Review the current code in this folder against the request. Look for real bugs only.
+Reply with only JSON: {"pass": true or false, "problems": ["..."]}
+
+Request: {{input}}
+
+What the author says they did:
+{{code.output}}
+"""
+next = "good_enough"
+
+# Loops back to Claude at most twice.
+[steps.good_enough]
+type = "choice"
+when = [
+  { if = "review.json.pass == true", next = "end" },
+  { if = "code.runs < 3", next = "code" },
+]
+default = "ask_me"
+
+[steps.ask_me]
+type = "approval"
+message = "The review still finds problems after 3 tries. Try once more?"
+next = "code"
+on_reject = "end"
