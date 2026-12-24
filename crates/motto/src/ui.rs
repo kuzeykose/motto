@@ -9,6 +9,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 use motto_core::agents::AgentKind;
+use motto_core::github::PullRequest;
 
 pub fn agent_color(agent: AgentKind) -> Hsla {
     match agent {
@@ -37,6 +38,26 @@ pub fn note(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
+}
+
+/// One or two words for where a pull request stands.
+pub fn request_state(request: &PullRequest, cx: &App) -> (&'static str, Hsla) {
+    let theme = cx.theme();
+    if request.merged {
+        ("Merged", theme.primary)
+    } else if request.clashes == Some(true) {
+        ("Clashes", theme.danger)
+    } else if request.failed > 0 {
+        ("Checks failed", theme.danger)
+    } else if request.draft {
+        ("Draft", theme.muted_foreground)
+    } else if request.running > 0 {
+        ("Checks running", theme.warning)
+    } else if request.blocked {
+        ("Waiting for review", theme.warning)
+    } else {
+        ("Ready", theme.success)
+    }
 }
 
 /// A line that says what went wrong.

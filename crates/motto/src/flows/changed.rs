@@ -4,8 +4,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
@@ -18,7 +19,7 @@ use crate::ui;
 /// How many files the card lists before the rest is asked for.
 const FILES: usize = 3;
 /// How many lines of a file show at once. More would make the panel slow.
-const LINES: usize = 600;
+pub(crate) const LINES: usize = 600;
 
 /// The changes in the side panel.
 pub(super) struct Diff {
@@ -37,12 +38,12 @@ fn latest(run: &RunView) -> Option<(&Vec<Change>, &PathBuf)> {
     })
 }
 
-fn name(path: &str) -> &str {
+pub(crate) fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
 /// `+937 −208`
-fn counts(added: usize, removed: usize, cx: &Context<Flows>) -> gpui::Div {
+pub(crate) fn counts(added: usize, removed: usize, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     h_flex()
         .flex_shrink_0()
@@ -111,6 +112,7 @@ impl Flows {
                     .rounded(px(8.))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.read_changes(files.clone(), patch.clone(), Some(at), cx);
+                        this.uncommitted = false;
                         this.show_tab(Tab::Changes, window, cx);
                     }))
                     .child(
@@ -179,6 +181,7 @@ impl Flows {
                             .text_color(muted)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.read_changes(to_view.clone(), patch.clone(), None, cx);
+                                this.uncommitted = false;
                                 this.show_tab(Tab::Changes, window, cx);
                             })),
                     )
@@ -267,15 +270,49 @@ impl Flows {
     }
 
     pub(super) fn changes_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(diff) = &self.diff else {
-            return div()
+        let waiting = self.github.read(cx).totals().map_or(0, |(files, ..)| files);
+        let all = self.uncommitted || (self.diff.is_none() && waiting > 0);
+        // Without anything to commit, the chat's own changes are all there is.
+        let both = waiting > 0 || self.uncommitted;
+        let scope = |label, on: bool, uncommitted: bool, cx: &mut Context<Self>| {
+            ui::tab(label, on)
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.uncommitted = uncommitted;
+                    cx.notify();
+                }))
+        };
+        let scopes = (both && self.diff.is_some()).then(|| {
+            h_flex()
+                .flex_shrink_0()
+                .px_3()
+                .pt_2()
+                .gap_1()
+                .child(scope("This chat", !all, false, cx))
+                .child(scope("Uncommitted", all, true, cx))
+        });
+        let body = match (&self.diff, all) {
+            (_, true) => self
+                .github
+                .update(cx, |github, cx| github.uncommitted_tab(cx)),
+            (Some(diff), _) => self.chat_changes(diff, cx),
+            (None, _) => div()
                 .p_4()
                 .child(ui::note(
-                    "Files that this chat adds, changes or removes will be listed here.",
+                    "Files that are added, changed or removed will be listed here.",
                     cx,
                 ))
-                .into_any_element();
+                .into_any_element(),
         };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .children(scopes)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn chat_changes(&self, diff: &Diff, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         let (count, added, removed) = totals(&diff.files);
         let files: Vec<_> = diff
@@ -427,16 +464,14 @@ impl Flows {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        let muted = theme.muted_foreground;
         if file.lines.is_empty() {
             return ui::note("Not text, or an empty file.", cx)
                 .px_4()
                 .pb_3()
                 .into_any_element();
         }
-        let more = file.lines.len().saturating_sub(LINES);
-        let font = theme.mono_font_family.clone();
-        let hover = theme.muted_foreground.opacity(0.12);
+        let hover = muted.opacity(0.12);
         let rows: Vec<_> = file
             .lines
             .iter()
@@ -444,18 +479,8 @@ impl Flows {
             .enumerate()
             .map(|(row, (kind, number, text))| {
                 if *kind == Line::Gap {
-                    return div()
-                        .h(px(20.))
-                        .pl(px(52.))
-                        .text_color(muted)
-                        .child("⋯")
-                        .into_any_element();
+                    return gap(cx).into_any_element();
                 }
-                let (sign, color) = match kind {
-                    Line::Added => ("+", Some(success)),
-                    Line::Removed => ("−", Some(danger)),
-                    _ => (" ", None),
-                };
                 let place = Place {
                     patch: diff.patch.clone(),
                     path: path.to_owned(),
@@ -464,40 +489,12 @@ impl Flows {
                 };
                 let comments = self.comments_on(&place, cx);
                 let code = text.clone();
-                let line = h_flex()
-                    .id(("line", row))
-                    .min_w_full()
-                    .h(px(18.))
+                let line = code_line(row, *kind, *number, text, cx)
                     .cursor_pointer()
                     .hover(|d| d.bg(hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.comment_on(place.clone(), code.clone(), window, cx);
-                    }))
-                    .when_some(color, |d, color| d.bg(color.opacity(0.12)))
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_shrink_0()
-                            .text_right()
-                            .text_color(muted)
-                            .child(number.to_string()),
-                    )
-                    .child(
-                        div()
-                            .w(px(20.))
-                            .flex_shrink_0()
-                            .text_center()
-                            .when_some(color, |d, color| d.text_color(color))
-                            .child(sign),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .pr_4()
-                            .whitespace_nowrap()
-                            // A tab has no width of its own here.
-                            .child(text.replace('\t', "    ")),
-                    );
+                    }));
                 v_flex()
                     .min_w_full()
                     .child(line)
@@ -505,21 +502,86 @@ impl Flows {
                     .into_any_element()
             })
             .collect();
-        v_flex()
-            .w_full()
-            .pb_2()
-            .child(
-                div()
-                    .id(("lines", at))
-                    .w_full()
-                    .overflow_x_scroll()
-                    .font_family(font)
-                    .text_xs()
-                    .child(v_flex().min_w_full().flex_shrink_0().children(rows)),
-            )
-            .when(more > 0, |d| {
-                d.child(ui::note(format!("{more} more lines"), cx).px_4().pt_2())
-            })
-            .into_any_element()
+        code_box(("lines", at), rows, file.lines.len(), cx)
     }
+}
+
+/// Where lines were left out.
+pub(crate) fn gap(cx: &App) -> gpui::Div {
+    div()
+        .h(px(20.))
+        .pl(px(52.))
+        .text_color(cx.theme().muted_foreground)
+        .child("⋯")
+}
+
+/// One line of a changed file.
+pub(crate) fn code_line(
+    row: usize,
+    kind: Line,
+    number: usize,
+    text: &str,
+    cx: &App,
+) -> Stateful<gpui::Div> {
+    let theme = cx.theme();
+    let (sign, color) = match kind {
+        Line::Added => ("+", Some(theme.success)),
+        Line::Removed => ("−", Some(theme.danger)),
+        _ => (" ", None),
+    };
+    h_flex()
+        .id(("line", row))
+        .min_w_full()
+        .h(px(18.))
+        .when_some(color, |d, color| d.bg(color.opacity(0.12)))
+        .child(
+            div()
+                .w(px(40.))
+                .flex_shrink_0()
+                .text_right()
+                .text_color(theme.muted_foreground)
+                .child(number.to_string()),
+        )
+        .child(
+            div()
+                .w(px(20.))
+                .flex_shrink_0()
+                .text_center()
+                .when_some(color, |d, color| d.text_color(color))
+                .child(sign),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .pr_4()
+                .whitespace_nowrap()
+                // A tab has no width of its own here.
+                .child(text.replace('\t', "    ")),
+        )
+}
+
+/// The lines of a file, which scroll sideways, and how many of `all` are not there.
+pub(crate) fn code_box(
+    id: (&'static str, usize),
+    rows: Vec<AnyElement>,
+    all: usize,
+    cx: &App,
+) -> AnyElement {
+    let more = all.saturating_sub(rows.len());
+    v_flex()
+        .w_full()
+        .pb_2()
+        .child(
+            div()
+                .id(id)
+                .w_full()
+                .overflow_x_scroll()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .child(v_flex().min_w_full().flex_shrink_0().children(rows)),
+        )
+        .when(more > 0, |d| {
+            d.child(ui::note(format!("{more} more lines"), cx).px_4().pt_2())
+        })
+        .into_any_element()
 }

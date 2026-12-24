@@ -12,13 +12,16 @@ impl Flows {
     pub(super) fn side_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         // One model has no diagram to show, edit or tell something.
         let direct = self.direct.is_some();
+        let has_request = self.github.read(cx).request().is_some();
         let shown = match self.tab {
+            Tab::Request if !has_request => Tab::Changes,
             Tab::Diagram | Tab::Edit | Tab::Context if direct => Tab::Changes,
             tab => tab,
         };
         let body = match shown {
             Tab::Diagram => self.diagram_tab(cx),
             Tab::Changes => self.changes_tab(cx),
+            Tab::Request => self.github.update(cx, |github, cx| github.request_tab(cx)),
             Tab::History => self.history_tab(cx),
             Tab::Edit => self.sheet.read(cx).source(),
             Tab::Context => v_flex()
@@ -64,12 +67,17 @@ impl Flows {
                         [
                             ("Diagram", Tab::Diagram),
                             ("Changes", Tab::Changes),
+                            ("Pull request", Tab::Request),
                             ("History", Tab::History),
                             ("Edit", Tab::Edit),
                             ("Context", Tab::Context),
                         ]
                         .into_iter()
-                        .filter(|(_, tab)| !direct || matches!(tab, Tab::Changes | Tab::History))
+                        .filter(|(_, tab)| match tab {
+                            Tab::Request => has_request,
+                            Tab::Changes | Tab::History => true,
+                            _ => !direct,
+                        })
                         .map(|(label, tab)| {
                             ui::tab(label, shown == tab).small().on_click(cx.listener(
                                 move |this, _, window, cx| this.show_tab(tab, window, cx),

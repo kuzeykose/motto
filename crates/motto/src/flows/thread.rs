@@ -698,6 +698,7 @@ impl Flows {
             })
             .gap_1()
             .children(self.place_bar(cx))
+            .children(self.git_bar(cx))
             .child(
                 h_flex()
                     .relative()
@@ -752,6 +753,7 @@ impl Flows {
                     .px_3()
                     .gap_1()
                     .child(self.pick_button(cx))
+                    .children(self.branch_button(cx))
                     .children(self.place_button(cx))
                     // The main page has no side panel to show it in.
                     .when(!self.is_home() && self.direct.is_none(), |d| {

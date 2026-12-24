@@ -1,6 +1,7 @@
 mod app;
 mod diagram;
 mod flows;
+mod github;
 mod library;
 mod models;
 mod sheet;

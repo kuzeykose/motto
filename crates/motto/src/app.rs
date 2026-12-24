@@ -18,6 +18,7 @@ use motto_core::projects::{self, Projects};
 
 use crate::diagram::State;
 use crate::flows::{Flows, OpenContext};
+use crate::github::GitHub;
 use crate::library::{Diagrams, Use};
 use crate::models::Models;
 use crate::ui;
@@ -37,7 +38,7 @@ struct Open {
     project: Project,
     flows: Entity<Flows>,
     context: Entity<EditorState>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub struct Motto {
@@ -62,6 +63,7 @@ pub struct Motto {
     models: Entity<Models>,
     diagrams: Entity<Diagrams>,
     worktrees: Entity<Worktrees>,
+    github: Entity<GitHub>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -71,6 +73,7 @@ impl Motto {
         let models = cx.new(|_| Models::default());
         let diagrams = cx.new(|cx| Diagrams::new(models.clone(), window, cx));
         let worktrees = cx.new(|_| Worktrees::new());
+        let github = cx.new(|cx| GitHub::new(window, cx));
         let _subscriptions = vec![
             cx.subscribe_in(
                 &worktrees,
@@ -94,6 +97,8 @@ impl Motto {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.refresh_missing(cx);
+                    // Somebody may have committed in a terminal.
+                    this.github.update(cx, |github, cx| github.read(cx));
                 }
             }),
             cx.subscribe_in(&diagrams, window, |this, _, event: &Use, window, cx| {
@@ -108,6 +113,7 @@ impl Motto {
         ];
         let mut this = Self {
             worktrees,
+            github,
             projects: Projects::load(data_dir()),
             opened: vec![],
             current: None,
@@ -228,19 +234,14 @@ impl Motto {
         self.refresh_missing(cx);
         self.current = Some(project.folder.clone());
         if self.current().is_none() {
-            let open = Self::load(project, self.models.clone(), window, cx);
+            let open = self.load(project, window, cx);
             self.opened.push(open);
         }
         self.show(self.screen, window, cx);
         true
     }
 
-    fn load(
-        project: Project,
-        models: Entity<Models>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Open {
+    fn load(&self, project: Project, window: &mut Window, cx: &mut Context<Self>) -> Open {
         let context = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("markdown")
@@ -256,15 +257,23 @@ impl Motto {
                 cx.notify();
             }
         });
-        let flows = cx.new(|cx| Flows::new(project.clone(), models, window, cx));
+        let (models, github) = (self.models.clone(), self.github.clone());
+        let flows = cx.new(|cx| Flows::new(project.clone(), models, github, window, cx));
         let opens = cx.subscribe_in(&flows, window, |this, _, _: &OpenContext, window, cx| {
             this.show(Screen::Context, window, cx);
+        });
+        // Another chat may work in another folder, and one that is done changed files.
+        let moves = cx.observe_in(&flows, window, |this, flows, window, cx| {
+            if this.current().is_some_and(|open| open.flows == flows) {
+                this.github
+                    .update(cx, |github, cx| github.follow(&flows, window, cx));
+            }
         });
         Open {
             flows,
             context,
             project,
-            _subscriptions: [saves, opens],
+            _subscriptions: [saves, opens, moves],
         }
     }
 
@@ -321,6 +330,10 @@ impl Motto {
 
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
+        if let Some(flows) = self.current().map(|open| open.flows.clone()) {
+            self.github
+                .update(cx, |github, cx| github.follow(&flows, window, cx));
+        }
         match (screen, self.current()) {
             (Screen::Flows, Some(open)) => open
                 .flows

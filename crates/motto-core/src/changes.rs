@@ -294,7 +294,7 @@ impl Drop for Git {
 }
 
 /// Reads `added<tab>removed<tab>path`. Git writes `-` for files that are not text.
-fn read_count(line: &str) -> Option<Change> {
+pub(crate) fn read_count(line: &str) -> Option<Change> {
     let mut parts = line.splitn(3, '\t');
     let mut number = || parts.next().map(|n| n.trim().parse().unwrap_or(0));
     let (added, removed) = (number()?, number()?);
@@ -329,7 +329,7 @@ pub fn read_patch(path: &Path) -> io::Result<Vec<FileDiff>> {
     Ok(parse(&String::from_utf8_lossy(&bytes)))
 }
 
-fn parse(patch: &str) -> Vec<FileDiff> {
+pub(crate) fn parse(patch: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = vec![];
     // The next line's number before and after. `None` above a file's first lines.
     let mut at: Option<(usize, usize)> = None;

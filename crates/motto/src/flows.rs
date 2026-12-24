@@ -1,7 +1,8 @@
 //! One project's flows: pick, edit and run them, and read their runs.
 
 mod calls;
-mod changed;
+pub(crate) mod changed;
+mod git;
 mod home;
 mod mention;
 mod panel;
@@ -30,7 +31,9 @@ use motto_core::flow::{Edge, EdgeKind};
 use motto_core::history::{self, Item, Listing, Past};
 use motto_core::project::Project;
 
+pub use self::place::Here;
 use crate::diagram::{State, Trail};
+use crate::github::GitHub;
 use crate::models::Models;
 use crate::sheet::Sheet;
 
@@ -93,6 +96,7 @@ const MORE_RUNS: usize = 20;
 enum Tab {
     Diagram,
     Changes,
+    Request,
     History,
     Edit,
     Context,
@@ -186,8 +190,12 @@ pub struct Flows {
     drafts: HashMap<String, InputContent>,
     /// The calls that the history shows in full, by their place in the chat.
     open_calls: HashSet<usize>,
-    /// What the changes tab shows.
+    /// What the changes tab shows of this chat.
     diff: Option<Diff>,
+    /// The changes tab shows everything that is not committed instead.
+    uncommitted: bool,
+    /// The branch, commits and pull request of the folder on screen.
+    github: Entity<GitHub>,
     /// What the person does with changes.
     review: Review,
     /// Where the chat on screen works, or a new one will.
@@ -216,6 +224,7 @@ impl Flows {
     pub fn new(
         project: Project,
         models: Entity<Models>,
+        github: Entity<GitHub>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -236,6 +245,7 @@ impl Flows {
         let _subscriptions = vec![
             cx.observe(&sheet, |_, _, cx| cx.notify()),
             cx.observe(&models, |_, _, cx| cx.notify()),
+            cx.observe(&github, |_, _, cx| cx.notify()),
             cx.subscribe(&context, |this, context, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = context.read(cx).value().to_string();
@@ -273,6 +283,8 @@ impl Flows {
             drafts: HashMap::new(),
             open_calls: HashSet::new(),
             diff: None,
+            uncommitted: false,
+            github,
             review: Review::new(window, cx),
             place: Place::default(),
             runs: Listing::default(),
@@ -323,7 +335,11 @@ impl Flows {
         self.tab = tab;
         match tab {
             Tab::Diagram | Tab::History => {}
-            Tab::Changes => self.latest_changes(cx),
+            Tab::Changes => {
+                self.latest_changes(cx);
+                self.github.update(cx, |github, cx| github.read(cx));
+            }
+            Tab::Request => self.github.update(cx, |github, cx| github.read_all(cx)),
             Tab::Edit => self.sheet.update(cx, |sheet, cx| sheet.focus(window, cx)),
             Tab::Context => self
                 .context
@@ -462,6 +478,7 @@ impl Flows {
         }
         self.shown = shown;
         self.open_calls.clear();
+        self.uncommitted = false;
         self.latest_changes(cx);
         self.place.forget();
         self.read_place(cx);

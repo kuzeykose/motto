@@ -55,6 +55,8 @@ pub(super) struct Review {
     /// The line that a comment is being written on, and what it says.
     commenting: Option<(Place, String)>,
     comment: Entity<TextareaState>,
+    /// Counts commits and undos.
+    pub touched: u64,
 }
 
 impl Review {
@@ -86,7 +88,12 @@ impl Review {
             comments: vec![],
             commenting: None,
             comment,
+            touched: 0,
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy || self.draft.as_ref().is_some_and(|draft| draft.committing)
     }
 
     pub fn is_undone(&self, patch: &Path, path: &str) -> bool {
@@ -109,7 +116,7 @@ impl Flows {
     }
 
     /// Reads what can be undone in the chat on screen, and where a commit would go.
-    pub(super) fn read_review(&mut self, cx: &mut Context<Self>) {
+    pub fn read_review(&mut self, cx: &mut Context<Self>) {
         let patches = self.patches();
         if patches.is_empty() {
             return;
@@ -172,6 +179,7 @@ impl Flows {
             let (result, undone) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.review.busy = false;
+                this.review.touched += 1;
                 if let Some(undone) = undone {
                     this.review.undone.insert(patch.clone(), undone);
                 }
@@ -312,6 +320,7 @@ impl Flows {
                         Err(problem)
                     }
                 };
+                this.review.touched += 1;
                 this.review.said = Some((patch, said));
                 cx.notify();
             });

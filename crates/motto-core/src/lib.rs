@@ -6,6 +6,7 @@ pub mod direct;
 pub mod engine;
 pub mod expr;
 pub mod flow;
+pub mod github;
 pub mod history;
 pub mod layout;
 pub mod library;

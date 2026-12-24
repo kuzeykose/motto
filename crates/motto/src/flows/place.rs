@@ -1,6 +1,8 @@
 //! Where a chat works: in the project's folder, or in its own worktree, whose work comes into
 //! the project when the person says so.
 
+use std::path::PathBuf;
+
 use gpui::{
     AnyElement, AppContext, Context, IntoElement, ParentElement, Styled, Window, div,
     prelude::FluentBuilder, px,
@@ -57,7 +59,45 @@ fn files(count: usize) -> String {
     }
 }
 
+/// The folder that the chat on screen works in, and what may be done there.
+#[derive(Clone, PartialEq)]
+pub struct Here {
+    pub folder: PathBuf,
+    /// It is the chat's own worktree.
+    pub apart: bool,
+    /// The project's main page is on screen.
+    pub home: bool,
+    /// Why its files cannot be touched right now.
+    pub blocked: Option<&'static str>,
+    /// Goes up when the person committed or undid something in a chat.
+    touched: u64,
+}
+
 impl Flows {
+    pub fn here(&self) -> Here {
+        let place = self
+            .place
+            .shown
+            .as_ref()
+            .filter(|place| !place.is_removed());
+        let working = match place {
+            Some(_) => self.shown_state() == Some(State::Running),
+            None => self.folder_in_use(),
+        };
+        Here {
+            folder: place
+                .map_or(&self.project.files, |place| &place.files)
+                .clone(),
+            apart: place.is_some(),
+            home: self.is_home(),
+            blocked: match working {
+                true => Some("Wait until no chat is working in this folder"),
+                false => self.review.is_busy().then_some("One moment"),
+            },
+            touched: self.review.touched,
+        }
+    }
+
     /// The project, with the files that the chat on screen works on.
     pub(super) fn project_here(&self) -> Project {
         match &self.place.shown {
@@ -177,9 +217,9 @@ impl Flows {
 
     /// Under the message box: where a new chat will work, or where this one does.
     pub(super) fn place_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let button = |label: String| {
+        let button = |icon: &str, label: String| {
             Button::new("place")
-                .icon(Icon::empty().path("icons/git-branch.svg"))
+                .icon(Icon::empty().path(format!("icons/{icon}.svg")))
                 .label(label)
                 .xsmall()
                 .ghost()
@@ -187,7 +227,7 @@ impl Flows {
         if let Some(place) = &self.place.shown {
             let top = place.top.clone();
             return Some(
-                button(place.branch.clone())
+                button("folder-git-2", place.branch.clone())
                     .tooltip("This chat works in its own worktree. Press to show it in Finder.")
                     .disabled(place.is_removed())
                     .on_click(move |_, _, cx| cx.reveal_path(&top))
@@ -200,7 +240,11 @@ impl Flows {
         let problem = self.place.problem?;
         let on = self.place.wanted();
         let crowded = !on && problem.is_none() && self.folder_in_use();
-        let button = button(if on { "New worktree" } else { "Project folder" }.into())
+        let button = match on {
+            true => button("folder-git-2", "New worktree".into()),
+            false => button("folder", "Project folder".into()),
+        };
+        let button = button
             .toggled(on)
             .disabled(problem.is_some())
             .tooltip(problem.unwrap_or(if on {

@@ -45,9 +45,28 @@ changes the folder at the same time, such as you or another chat, is counted too
   one reply.
 - **Commit** shows up when the project has a git repository. It commits only the files on the card,
   as they are now, to the current branch. Claude's Haiku model suggests the message, and you can
-  change it first. Nothing is pushed.
+  change it first. To push it, use the button above the message box.
 
 Undo and commit wait until no chat is working in the same folder.
+
+### Commit, push, pull request, merge
+
+These controls sit around the message box:
+
+- **Changes +12 −3** shows every file that is not committed, line by line. Untick what should stay out.
+  Files that may hold passwords or keys, such as `.env`, start unticked and folded.
+- The button next to it is always the most likely next step: **Commit & Push**, **Push**, **Pull**,
+  **Create PR** or **Go to main**. The arrow has the others. One press is enough: Claude's Haiku model
+  writes the commit message, unless you type one under **Changes**, and the pull request's text.
+- **Commit & Create PR** on the main branch makes a new branch first.
+- **#1 Ready** opens the branch's pull request in the side panel: its checks, its text, and **Merge**,
+  which asks before it does anything.
+- The **branch** under the box finds, opens and creates branches. A chat with its own worktree keeps its
+  own branch, and so can have its own pull request.
+
+Motto never forces a push. When both sides changed the same lines, nothing is changed and Motto names
+the files. Branches and pushes use `git` with your own sign-in. Pull requests use GitHub's `gh` tool: run
+`brew install gh` and `gh auth login` once.
 
 ### Worktrees
 
