@@ -10,5 +10,6 @@ async-channel = "2"
 gpui = "0.3"
 # runtime_shaders: builds without Xcode's separate Metal toolchain download.
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+gpui-base = "1.1"
 gpui-component = { version = "1.1", features = ["tree-sitter-toml"] }
 gpui-kit-assets = "1.1"

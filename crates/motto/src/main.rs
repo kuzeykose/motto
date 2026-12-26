@@ -30,6 +30,7 @@ fn main() {
             KeyBinding::new("cmd-n", NewChat, None),
             KeyBinding::new("cmd-b", ToggleSidebar, None),
         ]);
+        app::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([
             Menu::new("Motto").items([MenuItem::action("Quit Motto", Quit)]),

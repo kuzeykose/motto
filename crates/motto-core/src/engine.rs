@@ -228,7 +228,9 @@ pub fn run(job: &Job, runner: &dyn Runner, control: &Control, sink: Sink) {
         }
         sink(event)
     };
-    if continues.is_some() {
+    if let Some(id) = continues {
+        // Whoever goes on with a chat wants it back in the list.
+        let _ = history::archive(project, id, false);
         // The last line may be cut off if the app quit while it was written.
         if let Some(log) = log.lock().unwrap().as_mut() {
             let _ = writeln!(log);
@@ -324,12 +326,16 @@ fn stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string()
 }
 
-fn new_run_folder(project: &Project) -> std::io::Result<PathBuf> {
+pub(crate) fn new_run_folder(project: &Project) -> std::io::Result<PathBuf> {
+    run_folder(project, &stamp())
+}
+
+/// Makes a folder with this name, or with a number after it when there is one already.
+pub(crate) fn run_folder(project: &Project, stamp: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(project.runs_dir())?;
-    let stamp = stamp();
     for n in 1.. {
         let name = if n == 1 {
-            stamp.clone()
+            stamp.to_owned()
         } else {
             format!("{stamp}-{n}")
         };
@@ -341,6 +347,9 @@ fn new_run_folder(project: &Project) -> std::io::Result<PathBuf> {
     unreachable!()
 }
 
+/// Chats end at any time, so only one at a time changes a journal.
+static JOURNAL: Mutex<()> = Mutex::new(());
+
 fn journal(
     project: &Project,
     flow: &Flow,
@@ -348,6 +357,7 @@ fn journal(
     folder: &Path,
     end: End,
 ) -> std::io::Result<()> {
+    let _alone = JOURNAL.lock();
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -364,6 +374,37 @@ fn journal(
         flow.name,
         title(input)
     )
+}
+
+/// Takes a run's lines out of the journal, and gives them to another project under a new name.
+/// The journal is only a list, so a problem with it stops nothing.
+pub(crate) fn move_journal(project: &Project, id: &str, to: Option<(&Project, &str)>) {
+    let _alone = JOURNAL.lock();
+    let path = project.journal_path();
+    let Ok(all) = fs::read_to_string(&path) else {
+        return;
+    };
+    let start = format!("- {id} · ");
+    let (gone, kept): (Vec<_>, Vec<_>) = all
+        .split_inclusive('\n')
+        .partition(|line| line.starts_with(&start));
+    if gone.is_empty() {
+        return;
+    }
+    let new = path.with_extension("new");
+    if fs::write(&new, kept.concat()).is_err() || fs::rename(&new, &path).is_err() {
+        return;
+    }
+    let Some((other, name)) = to else { return };
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(other.journal_path());
+    if let Ok(mut file) = file {
+        let lines = gone.iter().map(|line| &line[start.len()..]);
+        let lines: Vec<_> = lines.map(|rest| format!("- {name} · {rest}")).collect();
+        let _ = file.write_all(lines.concat().as_bytes());
+    }
 }
 
 /// The first line, short enough for a list.
@@ -1401,11 +1442,13 @@ pub(crate) mod tests {
         let agents = Agents::default();
         play_job(&job(&project, "one", ONE, "first", None), true, &agents);
         let id = only_run(&project);
+        history::archive(&project, &id, true).unwrap();
         play_job(
             &job(&project, "one", ONE, "second", Some(&id)),
             true,
             &agents,
         );
+        // It is the same chat, and back in the list.
         assert_eq!(only_run(&project), id);
 
         let asked = agents.asked.lock().unwrap();

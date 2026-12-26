@@ -193,6 +193,7 @@ fn need_row(folder: PathBuf, project: String, need: Need, cx: &mut Context<Motto
         Why::Waiting => ("circle-question-mark", theme.warning),
         Why::Failed => ("circle-x", theme.danger),
         Why::Finished => ("circle-check", theme.success),
+        Why::Marked => ("mail", theme.info),
     };
     let about = format!("{} · {project}", need.why.label());
     let id = need.id;

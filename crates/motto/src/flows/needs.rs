@@ -2,6 +2,8 @@
 
 use gpui::{Context, EventEmitter};
 
+use motto_core::history;
+
 use super::{Chat, Flows, RunView};
 use crate::diagram::State;
 
@@ -10,6 +12,8 @@ pub enum Why {
     Waiting,
     Failed,
     Finished,
+    /// The person marked it themself.
+    Marked,
 }
 
 impl Why {
@@ -18,6 +22,7 @@ impl Why {
             Why::Waiting => "Needs your answer",
             Why::Failed => "Failed",
             Why::Finished => "Finished",
+            Why::Marked => "Marked as unread",
         }
     }
 }
@@ -100,13 +105,21 @@ impl Flows {
         let before = self.unseen.len();
         self.unseen.retain(|need| need.id != id);
         if self.unseen.len() != before {
+            self.forget_mark(id);
             cx.notify();
         }
     }
 
+    /// At worst it is unread again after a restart.
+    fn forget_mark(&self, id: &str) {
+        let _ = history::mark_unread(&self.project, id, false);
+    }
+
     pub fn all_seen(&mut self, cx: &mut Context<Self>) {
         if !self.unseen.is_empty() {
-            self.unseen.clear();
+            for need in std::mem::take(&mut self.unseen) {
+                self.forget_mark(&need.id);
+            }
             cx.notify();
         }
     }

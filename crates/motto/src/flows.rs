@@ -13,6 +13,7 @@ mod pick;
 mod place;
 mod plain;
 mod review;
+mod shelf;
 mod thread;
 
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,7 @@ use motto_core::changes::Change;
 use motto_core::direct::Direct;
 use motto_core::engine::{self, Control, Event, Job};
 use motto_core::flow::{Edge, EdgeKind};
-use motto_core::history::{self, Item, Listing, Past};
+use motto_core::history::{self, Item, Listing, Past, Summary};
 use motto_core::project::Project;
 
 pub use self::needs::{Need, Told, Why};
@@ -216,6 +217,8 @@ pub struct Flows {
     place: Place,
     runs: Listing,
     runs_limit: usize,
+    /// The archived chats, while they are listed too.
+    archived: Option<Vec<Summary>>,
     /// Counts list reads, so an older read never replaces a newer one.
     listed: u64,
     /// Counts what was asked to be shown, so a slow load never replaces a newer click.
@@ -308,6 +311,7 @@ impl Flows {
             place: Place::default(),
             runs: Listing::default(),
             runs_limit: FIRST_RUNS,
+            archived: None,
             listed: 0,
             asked: 0,
             loading: None,
@@ -325,6 +329,7 @@ impl Flows {
         };
         this.refresh(window, cx);
         this.reload_runs(cx);
+        this.remember_unread();
         this
     }
 
@@ -565,17 +570,22 @@ impl Flows {
     }
 
     /// Reads the list on a background thread, so a long list never stalls the window.
-    fn reload_runs(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_runs(&mut self, cx: &mut Context<Self>) {
         let project = self.project.clone();
         let limit = self.runs_limit;
         self.listed += 1;
         let sequence = self.listed;
-        let task = cx.background_spawn(async move { history::list(&project, limit) });
+        let away = self.archived.is_some();
+        let task = cx.background_spawn(async move {
+            let archived = away.then(|| history::archived(&project));
+            (history::list(&project, limit), archived)
+        });
         cx.spawn(async move |this, cx| {
-            let list = task.await;
+            let (list, archived) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.listed == sequence {
                     this.runs = list;
+                    this.archived = archived;
                     cx.notify();
                 }
             });

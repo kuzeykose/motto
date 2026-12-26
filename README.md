@@ -28,6 +28,27 @@ A project can have many chats, and several can work at the same time. A chat kee
 look at something else, and the dot next to its name turns yellow when it needs your answer. Claude's
 smallest model names each new chat from its first message. Without Claude, the list shows the message.
 
+Right-click a chat in the sidebar for everything else. While the menu is open, the letter at the end
+of a line does the same as pressing it.
+
+- **Open in** opens the folder the chat works in, its worktree or the project, in Finder, a terminal
+  or an editor. It lists the ones you have.
+- **Pin** (P) keeps the chat at the top.
+- **Mark as unread** (U) puts it under **Needs you** until you open it.
+- **Rename** (R) lets you write a name. An empty one goes back to the first message.
+- **Move** gives the chat to another project of the list. Its next message works on that project's
+  files. A chat whose worktree has work that is not in the project yet stays until you bring that in.
+  What it changed before stays changed, and can no longer be undone from the chat.
+- **Fork** (F) makes a second chat that starts where this one is. If the chat has a worktree, the new
+  one gets its own, with the same files. The agents read what was said before.
+- **More** copies the whole chat as Markdown, its folder or its branch, and shows its saved files.
+- **Archive** (A) takes the chat off the list. **Archived**, below the chats, shows the ones you put
+  away. A right click there brings one back, and so does writing in it.
+- **Delete** (⌫) asks first, and tells you when the chat's worktree has work that is only there. The
+  chat goes to the Trash and its worktree is removed. A branch with commits of its own stays.
+
+A chat that is still working can only be pinned, renamed, opened and copied.
+
 **Needs you**, at the top of the sidebar, lists the chats of all open projects that wait for your
 answer, and the ones that finished or failed while you looked at something else. Opening a chat takes
 it off the list. When another app is in front, you also get a Mac notification, with only the chat's

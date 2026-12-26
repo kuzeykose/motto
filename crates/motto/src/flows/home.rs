@@ -123,7 +123,11 @@ impl Flows {
             .child(heading("Chats").px_3())
             .map(|d| {
                 if rows.is_empty() {
-                    d.child(ui::note("Write something above to start the first one.", cx).px_3())
+                    let text = match self.runs.archived {
+                        0 => "Write something above to start the first one.",
+                        _ => "All chats are archived. Write something above to start another.",
+                    };
+                    d.child(ui::note(text, cx).px_3())
                 } else {
                     d.child(
                         v_flex()

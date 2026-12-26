@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod builder;
 pub mod changes;
+pub mod chats;
 pub mod direct;
 pub mod engine;
 pub mod expr;
@@ -15,6 +16,7 @@ pub mod models;
 pub mod project;
 pub mod projects;
 pub mod repository;
+mod trash;
 pub mod undo;
 pub mod usage;
 pub mod worktrees;

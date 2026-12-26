@@ -1,17 +1,19 @@
 //! The window: the projects, which one is showing, and which of its screens.
 
+mod chats;
 mod needs;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, px,
+    App, AppContext, ClickEvent, Context, Entity, Hsla, InteractiveElement, IntoElement,
+    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, InputEvent};
+use gpui_component::menu::PopupMenu;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use motto_core::agents::data_dir;
@@ -28,6 +30,8 @@ use crate::ui;
 use crate::usage::Usage;
 use crate::worktrees::{OpenChat, Worktrees};
 use crate::{NewChat, OpenFolder, ToggleSidebar};
+
+pub use chats::bind_keys;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -69,6 +73,9 @@ pub struct Motto {
     worktrees: Entity<Worktrees>,
     settings: Entity<Settings>,
     github: Entity<GitHub>,
+    /// The menu of a chat that was opened last.
+    menu: Option<WeakEntity<PopupMenu>>,
+    renaming: Option<chats::Renaming>,
     /// The notifications that the system still shows.
     notified: HashSet<String>,
     error: Option<String>,
@@ -129,6 +136,8 @@ impl Motto {
             usage,
             models,
             diagrams,
+            menu: None,
+            renaming: None,
             notified: HashSet::new(),
             error: None,
             _subscriptions,
@@ -642,52 +651,25 @@ impl Motto {
 
     fn run_rows(&self, open: &Open, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = cx.theme().sidebar_accent;
-        // The whole row changes, not only the part that is a button.
-        let hover = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
         let on_context = self.screen == Screen::Context;
         let flows = open.flows.read(cx);
-        let shown = flows.shown_id().filter(|_| self.screen == Screen::Flows);
         let runs = flows.runs().clone();
+        let away = flows.archived().map(<[_]>::to_vec);
         let more = runs.total - runs.rows.len();
         let rows: Vec<_> = runs
             .rows
             .into_iter()
-            .map(|run| {
-                let current = shown.as_ref() == Some(&run.id);
-                let title = if run.request.is_empty() {
-                    run.flow_name.clone()
-                } else {
-                    run.request.clone()
-                };
-                // The slot is always there, so the title does not change width with the dot.
-                let end = ui::slot().children(
-                    flows
-                        .live_state(&run.id)
-                        .map(|state| dot(&run.id, state, cx)),
-                );
-                let id = run.id.clone();
-                h_flex()
-                    .w_full()
-                    .rounded(px(8.))
-                    .when(current, |d| d.bg(accent).hover(|d| d.bg(hover)))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            ui::text_row(format!("run-{}", run.id), title)
-                                .toggled(current)
-                                .tooltip(run.flow_name)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(open) = this.current() {
-                                        open.flows.clone().update(cx, |flows, cx| {
-                                            flows.open_run(id.clone(), window, cx)
-                                        });
-                                    }
-                                    this.show(Screen::Flows, window, cx);
-                                })),
-                        ),
-                    )
-                    .child(end)
-            })
+            .map(|run| self.run_row(open, run, false, cx))
+            .collect();
+        let shelf = (runs.archived > 0).then(|| match away {
+            Some(_) => "Hide archived".into(),
+            None => format!("Archived ({})", runs.archived),
+        });
+        let away: Vec<_> = away
+            .into_iter()
+            .flatten()
+            .map(|run| self.run_row(open, run, true, cx))
             .collect();
         v_flex()
             .w_full()
@@ -703,7 +685,7 @@ impl Motto {
                         })),
                 ),
             )
-            .when(rows.is_empty(), |d| {
+            .when(rows.is_empty() && shelf.is_none(), |d| {
                 d.child(
                     div()
                         .pl(px(ui::LABEL))
@@ -729,6 +711,18 @@ impl Motto {
                         })),
                 )
             })
+            .children(shelf.map(|label| {
+                ui::action_row("archived", label)
+                    .text_color(muted)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(open) = this.current() {
+                            open.flows
+                                .clone()
+                                .update(cx, |flows, cx| flows.toggle_archived(cx));
+                        }
+                    }))
+            }))
+            .children(away)
     }
 
     /// The line above the page: which project this is, and what can be shown or hidden.
@@ -787,6 +781,11 @@ fn dot(id: &str, state: State, cx: &App) -> impl IntoElement + use<> {
         State::Waiting => (cx.theme().warning, "Waiting for you"),
         _ => (cx.theme().primary, "Running"),
     };
+    light(id, color, label)
+}
+
+/// A small round light that says what it means when the pointer is on it.
+fn light(id: &str, color: Hsla, label: &'static str) -> impl IntoElement + use<> {
     div()
         .id(SharedString::from(format!("live-{id}")))
         .w(px(ui::SLOT))

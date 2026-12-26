@@ -214,6 +214,26 @@ fn clone(from: &Path, to: &Path) -> bool {
     unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), NO_FOLLOW) == 0 }
 }
 
+/// A branch and a folder that are not there yet, named after `request`.
+fn free(project: &Project, request: &str) -> Result<(String, PathBuf), String> {
+    let taken = |branch: &str| {
+        let name = format!("refs/heads/{branch}");
+        git(&project.folder, &["show-ref", "--verify", "--quiet", &name]).is_ok()
+    };
+    // Git cannot have both a branch `motto` and a branch `motto/x`.
+    let start = if taken("motto") { "motto-" } else { "motto/" };
+    let home = home(project)?;
+    let slug = slug(request);
+    Ok((1..)
+        .map(|n| match n {
+            1 => slug.clone(),
+            n => format!("{slug}-{n}"),
+        })
+        .map(|name| (format!("{start}{name}"), home.join(name)))
+        .find(|(branch, top)| !taken(branch) && fs::symlink_metadata(top).is_err())
+        .expect("there is always a free number"))
+}
+
 /// Makes a worktree for a new chat.
 pub fn create(project: &Project, run: &Path, request: &str) -> Result<Worktree, String> {
     let _alone = alone();
@@ -225,23 +245,7 @@ pub fn create(project: &Project, run: &Path, request: &str) -> Result<Worktree, 
     };
     let commit = answer(&["rev-parse", "HEAD"])?;
     let prefix = answer(&["rev-parse", "--show-prefix"])?;
-    let taken = |branch: &str| {
-        let name = format!("refs/heads/{branch}");
-        git(&project.folder, &["show-ref", "--verify", "--quiet", &name]).is_ok()
-    };
-    // Git cannot have both a branch `motto` and a branch `motto/x`.
-    let start = if taken("motto") { "motto-" } else { "motto/" };
-    let home = home(project)?;
-    let slug = slug(request);
-    let (branch, top) = (1..)
-        .map(|n| match n {
-            1 => slug.clone(),
-            n => format!("{slug}-{n}"),
-        })
-        .map(|name| (format!("{start}{name}"), home.join(name)))
-        .find(|(branch, top)| !taken(branch) && fs::symlink_metadata(top).is_err())
-        .expect("there is always a free number");
-
+    let (branch, top) = free(project, request)?;
     let base = snapshot(&look(project, run, "project")?)?;
     let mut place = Worktree {
         // Without the slash at the end, or paths would not compare.
@@ -325,6 +329,54 @@ pub fn enter(project: &Project, run: &Path) -> Result<Option<Worktree>, String> 
     place.kept = None;
     place.save(run)?;
     Ok(Some(place))
+}
+
+/// Gives the chat in the folder `to` a worktree with the same files and commits as the one of
+/// the chat in `from`, if that has one. The first one stays as it is.
+pub fn fork(project: &Project, from: &Path, to: &Path, request: &str) -> Result<(), String> {
+    if of(from).is_none() {
+        return Ok(());
+    }
+    let place = {
+        let _alone = alone();
+        let old = of(from).ok_or("This chat has no worktree.")?;
+        let there = old.kept.is_none() && old.files.is_dir();
+        let kept = match there {
+            true => snapshot(&look(
+                &project.working_in(old.files.clone()),
+                to,
+                "worktree",
+            )?)?,
+            false => old
+                .kept
+                .clone()
+                .or_else(|| last_seen(from))
+                .unwrap_or_else(|| old.base.clone()),
+        };
+        let commit = match there {
+            true => git(&old.top, &["rev-parse", "HEAD"])?.trim().to_owned(),
+            false => old.commit.clone(),
+        };
+        let (branch, top) = free(project, request)?;
+        let inside = old.files.strip_prefix(&old.top).unwrap_or(Path::new(""));
+        let place = Worktree {
+            files: top.join(inside).components().collect(),
+            branch,
+            top,
+            base: old.base,
+            commit,
+            mixed: old.mixed,
+            // As if it had been removed, so that it is made from these files.
+            kept: Some(kept),
+        };
+        place.save(to)?;
+        place
+    };
+    enter(project, to).map(|_| ()).inspect_err(|_| {
+        // Made a moment ago, so nobody's work is in it.
+        let _ = remove_folder(project, &place.top, true);
+        let _ = git(&project.folder, &["branch", "-D", &place.branch]);
+    })
 }
 
 /// The files after the chat's last turn that changed any. For a worktree that someone
@@ -674,6 +726,7 @@ fn private_size(file: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chats;
     use crate::library::Library;
 
     const LONG: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
@@ -742,6 +795,83 @@ mod tests {
         assert_eq!(slug("çöş"), "chat");
         let long = slug("update the usage left dropdown so it looks better");
         assert_eq!(long, "update-the-usage-left-dropdown");
+    }
+
+    #[test]
+    fn a_fork_works_on_its_own_copy_of_the_same_files() {
+        let test = Test::new("fork");
+        let (project, one, two) = (&test.project, test.run("one"), test.run("two"));
+        fork(project, &one, &two, "Fix it").unwrap();
+        assert!(of(&two).is_none());
+
+        let first = create(project, &one, "Fix it").unwrap();
+        write(&first.files, "a.txt", "first");
+        write(&first.files, "new.txt", "new");
+        git(&first.top, &["add", "."]).unwrap();
+        git(&first.top, &["commit", "-qm", "Work"]).unwrap();
+        write(&first.files, "new.txt", "newer");
+        fork(project, &one, &two, "Fix it").unwrap();
+        let second = of(&two).unwrap();
+        assert_ne!((&first.branch, &first.top), (&second.branch, &second.top));
+        assert!(!second.is_removed());
+        assert_eq!(see(&second.files, "a.txt"), "first");
+        assert_eq!(see(&second.files, "new.txt"), "newer");
+        let log = git(&second.top, &["log", "-1", "--format=%s"]).unwrap();
+        assert_eq!(log.trim(), "Work");
+        assert_eq!(waiting(project, &two), waiting(project, &one));
+
+        write(&second.files, "a.txt", "second");
+        assert_eq!(see(&first.files, "a.txt"), "first");
+        assert_eq!(test.read("a.txt"), LONG);
+
+        // One whose folder was removed can be forked too.
+        remove(project, &one).unwrap();
+        let three = test.run("three");
+        fork(project, &one, &three, "Fix it").unwrap();
+        assert_eq!(see(&of(&three).unwrap().files, "new.txt"), "newer");
+        assert!(of(&one).unwrap().is_removed());
+    }
+
+    #[test]
+    fn a_chat_with_work_of_its_own_stays_until_that_is_in_the_project() {
+        let (test, other) = (Test::new("move"), Test::new("move-other"));
+        let (project, run) = (&test.project, test.run("one"));
+        fs::write(run.join("input.md"), "Fix it").unwrap();
+        let place = create(project, &run, "Fix it").unwrap();
+        write(&place.files, "a.txt", "work");
+        assert!(chats::move_to(project, "one", &other.project).is_err());
+        assert!(place.files.is_dir());
+        assert_eq!(
+            fs::read_dir(other.project.runs_dir()).map_or(0, Iterator::count),
+            0
+        );
+
+        bring(project, &run).unwrap();
+        let id = chats::move_to(project, "one", &other.project).unwrap();
+        assert!(!place.top.exists() && !run.exists());
+        let moved = other.project.runs_dir().join(id);
+        assert!(moved.is_dir() && of(&moved).is_none());
+        assert_eq!(test.read("a.txt"), "work");
+    }
+
+    #[test]
+    fn a_deleted_chat_takes_its_worktree_along_but_not_its_commits() {
+        let test = Test::new("delete");
+        let (project, run) = (&test.project, test.run("one"));
+        fs::write(run.join("input.md"), "Fix it").unwrap();
+        let place = create(project, &run, "Fix it").unwrap();
+        write(&place.files, "a.txt", "work");
+        git(&place.top, &["add", "."]).unwrap();
+        git(&place.top, &["commit", "-qm", "Work"]).unwrap();
+        chats::delete(project, "one").unwrap();
+        assert!(!place.top.exists() && !run.exists());
+        let log = git(
+            &project.folder,
+            &["log", "-1", "--format=%s", &place.branch],
+        )
+        .unwrap();
+        assert_eq!(log.trim(), "Work");
+        assert_eq!(test.read("a.txt"), LONG);
     }
 
     #[test]

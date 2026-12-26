@@ -1,4 +1,5 @@
-//! Reads saved runs back from `.motto/runs`. The only thing written is a chat's name, by [`rename`].
+//! Reads saved runs back from `.motto/runs`. The only things written are a chat's name, by
+//! [`rename`], and its marks: whether it is put away, pinned or unread.
 //!
 //! A run is a conversation: each reply adds a turn to the same folder. In the log a turn after
 //! the first begins with an `asked` line.
@@ -34,14 +35,18 @@ pub struct Summary {
     pub started: String,
     /// `None` when the run never reached its end, else whether it succeeded.
     pub ended: Option<End>,
+    /// It stays at the top of the list.
+    pub pinned: bool,
 }
 
 /// A page of the list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listing {
     pub rows: Vec<Summary>,
-    /// How many runs are saved, shown or not.
+    /// How many runs there are to list, shown or not.
     pub total: usize,
+    /// How many runs are archived. See [`archived`].
+    pub archived: usize,
 }
 
 /// One line of a saved log.
@@ -121,22 +126,60 @@ fn is_run(folder: &Path) -> bool {
         })
 }
 
-/// The newest `limit` runs, newest first. Ask for more to see older ones.
+/// Every pinned run and the newest `limit` others, newest first. Ask for more to see older ones.
+/// Archived ones are only counted.
 pub fn list(project: &Project, limit: usize) -> Listing {
-    let mut ids: Vec<String> = fs::read_dir(project.runs_dir())
+    let (archived, current): (Vec<_>, Vec<_>) = ids(project)
+        .into_iter()
+        .partition(|id| has(project, id, ARCHIVED));
+    let total = current.len();
+    let (pinned, others): (Vec<_>, Vec<_>) =
+        current.into_iter().partition(|id| has(project, id, PINNED));
+    let mut rows = summaries(project, pinned, usize::MAX);
+    rows.extend(summaries(project, others, limit));
+    Listing {
+        total,
+        archived: archived.len(),
+        rows,
+    }
+}
+
+/// The runs that were put away, newest first.
+pub fn archived(project: &Project) -> Vec<Summary> {
+    let mut ids = ids(project);
+    ids.retain(|id| has(project, id, ARCHIVED));
+    summaries(project, ids, usize::MAX)
+}
+
+/// The runs the person marked as unread, and what lists call them.
+pub fn unread(project: &Project) -> Vec<(String, String)> {
+    let mut ids = ids(project);
+    ids.retain(|id| has(project, id, UNREAD) && !has(project, id, ARCHIVED));
+    ids.into_iter()
+        .map(|id| {
+            let title = title(project, &id);
+            (id, title)
+        })
+        .collect()
+}
+
+fn ids(project: &Project) -> Vec<String> {
+    fs::read_dir(project.runs_dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| is_run(&entry.path()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    let total = ids.len();
-    let mut ids: Vec<_> = ids.drain(..).map(|id| (active(project, &id), id)).collect();
+        .collect()
+}
+
+fn summaries(project: &Project, ids: Vec<String>, limit: usize) -> Vec<Summary> {
+    let ids = ids.into_iter();
+    let mut ids: Vec<_> = ids.map(|id| (active(project, &id), id)).collect();
     ids.sort_by_key(|(active, id)| std::cmp::Reverse((order(active), order(id))));
     ids.truncate(limit);
     let journal = fs::read_to_string(project.journal_path()).unwrap_or_default();
-    let rows = ids
-        .into_iter()
+    ids.into_iter()
         .map(|(active, id)| {
             let folder = project.runs_dir().join(&id);
             let info = read_info(&folder);
@@ -149,12 +192,12 @@ pub fn list(project: &Project, limit: usize) -> Listing {
                     .unwrap_or_else(|| engine::title(&request(&folder, &journal, &id))),
                 started: started(&folder, &id, info.started.as_deref()),
                 ended: scan_finished(&folder).map(|(ok, message)| End::of(ok, &message)),
+                pinned: folder.join(PINNED).is_file(),
                 active,
                 id,
             }
         })
-        .collect();
-    Listing { rows, total }
+        .collect()
 }
 
 /// How long ago someone worked on the run in this folder.
@@ -213,19 +256,93 @@ fn clean_name(answer: &str) -> Option<String> {
     fits.then_some(name)
 }
 
-/// Gives a run a name for lists. An empty name goes back to what it was asked first.
-pub fn rename(project: &Project, id: &str, name: &str) -> std::io::Result<()> {
+/// A file in the folder of a run.
+fn file_of(project: &Project, id: &str, name: &str) -> std::io::Result<PathBuf> {
     if id.is_empty() || id.contains(['/', '\\']) || id == ".." {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let file = project.runs_dir().join(id).join("name.txt");
+    Ok(project.runs_dir().join(id).join(name))
+}
+
+/// Fine when it is already gone.
+fn remove(file: &Path) -> std::io::Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Gives a run a name for lists. An empty name goes back to what it was asked first.
+pub fn rename(project: &Project, id: &str, name: &str) -> std::io::Result<()> {
+    let file = file_of(project, id, "name.txt")?;
     match one_line(name).as_str() {
-        "" => match fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        },
+        "" => remove(&file),
         name => fs::write(file, name),
     }
+}
+
+/// Empty files with these names say something about a run.
+const ARCHIVED: &str = "archived";
+const PINNED: &str = "pinned";
+const UNREAD: &str = "unread";
+
+/// Whether a file of a run only says how it is listed.
+pub(crate) fn is_mark(name: &str) -> bool {
+    [ARCHIVED, PINNED, UNREAD].contains(&name)
+}
+
+fn has(project: &Project, id: &str, mark: &str) -> bool {
+    project.runs_dir().join(id).join(mark).is_file()
+}
+
+fn mark(project: &Project, id: &str, mark: &str, on: bool) -> std::io::Result<()> {
+    let file = file_of(project, id, mark)?;
+    if on {
+        fs::write(file, "")
+    } else {
+        remove(&file)
+    }
+}
+
+/// Puts a run away, or brings it back. Everything in it stays as it is, but it is not pinned
+/// any more.
+pub fn archive(project: &Project, id: &str, away: bool) -> std::io::Result<()> {
+    mark(project, id, ARCHIVED, away)?;
+    if away {
+        mark(project, id, PINNED, false)?;
+    }
+    Ok(())
+}
+
+/// Keeps a run at the top of the list, or lets it go.
+pub fn pin(project: &Project, id: &str, on: bool) -> std::io::Result<()> {
+    mark(project, id, PINNED, on)
+}
+
+/// Remembers that the person wants to look at a run again, until they do.
+pub fn mark_unread(project: &Project, id: &str, on: bool) -> std::io::Result<()> {
+    mark(project, id, UNREAD, on)
+}
+
+/// The folder of a run that is there.
+pub(crate) fn folder_of(project: &Project, id: &str) -> Option<PathBuf> {
+    let file = file_of(project, id, "events.jsonl").ok()?;
+    file.parent().filter(|run| is_run(run)).map(Path::to_owned)
+}
+
+/// The whole first message of a run.
+pub(crate) fn first_request(project: &Project, id: &str) -> String {
+    let journal = fs::read_to_string(project.journal_path()).unwrap_or_default();
+    request(&project.runs_dir().join(id), &journal, id)
+}
+
+/// The name of the flow that got the first message.
+pub(crate) fn flow_name(project: &Project, id: &str) -> String {
+    let journal = fs::read_to_string(project.journal_path()).unwrap_or_default();
+    read_info(&project.runs_dir().join(id))
+        .name
+        .or_else(|| journal_name(&journal, id))
+        .unwrap_or_else(|| "Unknown flow".into())
 }
 
 /// Opens one run. A missing or empty folder gives a run with nothing in it.
@@ -751,10 +868,7 @@ pub struct Thread {
 
 /// Reads what is needed to continue a run. `None` when there is no such run.
 pub fn thread(project: &Project, id: &str) -> Option<Thread> {
-    let folder = project.runs_dir().join(id);
-    if id.is_empty() || id.contains(['/', '\\']) || id == ".." || !is_run(&folder) {
-        return None;
-    }
+    let folder = folder_of(project, id)?;
     let journal = fs::read_to_string(project.journal_path()).unwrap_or_default();
     let mut flow = direct::family(&read_info(&folder).flow_id.unwrap_or_default());
     let mut thread = Thread {
@@ -1271,6 +1385,72 @@ mod tests {
         let first = list(&project, 2);
         assert_eq!((first.rows.len(), first.total), (2, 5));
         assert_eq!(list(&project, 50).rows.len(), 5);
+    }
+
+    #[test]
+    fn an_archived_run_leaves_the_list_and_can_come_back() {
+        let project = temporary("history-archive");
+        let (old, new) = ("2026-01-01-100000", "2026-01-02-100000");
+        for id in [old, new] {
+            write_run(&project, id, &[("events.jsonl", EVENTS)]);
+        }
+        let ids = |rows: Vec<Summary>| rows.into_iter().map(|run| run.id).collect::<Vec<_>>();
+        archive(&project, old, true).unwrap();
+        archive(&project, old, true).unwrap();
+        let listing = list(&project, 10);
+        assert_eq!((listing.total, listing.archived), (1, 1));
+        assert_eq!(ids(listing.rows), [new]);
+        assert_eq!(ids(archived(&project)), [old]);
+        // It can still be read.
+        assert!(!load(&project, old).items.is_empty());
+
+        archive(&project, old, false).unwrap();
+        archive(&project, old, false).unwrap();
+        let listing = list(&project, 10);
+        assert_eq!((listing.total, listing.archived), (2, 0));
+        assert!(archived(&project).is_empty());
+        assert!(archive(&project, "../x", true).is_err());
+        assert!(archive(&project, "not-there", true).is_err());
+    }
+
+    #[test]
+    fn pinned_runs_come_first_and_leave_room_for_the_others() {
+        let project = temporary("history-pin");
+        let ids = [1, 2, 3, 4].map(|day| format!("2026-01-0{day}-100000"));
+        for id in &ids {
+            write_run(&project, id, &[("events.jsonl", EVENTS)]);
+        }
+        let rows = |limit| -> Vec<String> {
+            let rows = list(&project, limit).rows.into_iter();
+            rows.map(|run| run.id[9..10].to_owned()).collect()
+        };
+        pin(&project, &ids[0], true).unwrap();
+        pin(&project, &ids[1], true).unwrap();
+        assert_eq!(rows(1), ["2", "1", "4"]);
+        assert_eq!(list(&project, 1).total, 4);
+        pin(&project, &ids[0], false).unwrap();
+        assert_eq!(rows(9), ["2", "4", "3", "1"]);
+
+        // One that comes back from the archive is one of many again.
+        archive(&project, &ids[1], true).unwrap();
+        archive(&project, &ids[1], false).unwrap();
+        assert_eq!(rows(9), ["4", "3", "2", "1"]);
+    }
+
+    #[test]
+    fn an_unread_run_stays_so_until_it_is_looked_at() {
+        let project = temporary("history-unread");
+        let id = "2026-01-01-100000";
+        write_run(&project, id, &[("input.md", "Which color?")]);
+        mark_unread(&project, id, true).unwrap();
+        assert_eq!(unread(&project), [(id.into(), "Which color?".into())]);
+        archive(&project, id, true).unwrap();
+        assert!(unread(&project).is_empty());
+        archive(&project, id, false).unwrap();
+        mark_unread(&project, id, false).unwrap();
+        mark_unread(&project, id, false).unwrap();
+        assert!(unread(&project).is_empty());
+        assert!(mark_unread(&project, "not-there", true).is_err());
     }
 
     #[test]
