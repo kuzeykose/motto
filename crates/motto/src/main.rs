@@ -4,6 +4,7 @@ mod flows;
 mod github;
 mod library;
 mod models;
+mod settings;
 mod sheet;
 mod theme;
 mod ui;

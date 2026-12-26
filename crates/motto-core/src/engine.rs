@@ -92,6 +92,9 @@ fn edge_code<S: serde::Serializer>(kind: &EdgeKind, s: S) -> Result<S::Ok, S::Er
     s.serialize_str(&kind.code())
 }
 
+/// The most letters of a command or path that are kept.
+const DETAIL: usize = 160;
+
 /// The message of a run, step or task that the person stopped.
 pub const STOPPED: &str = "Stopped.";
 
@@ -209,7 +212,16 @@ pub fn run(job: &Job, runner: &dyn Runner, control: &Control, sink: Sink) {
         .open(folder.join("events.jsonl"));
     let log = Mutex::new(log.ok());
     let sink = |event: Event| {
-        if let Some(log) = log.lock().unwrap().as_mut()
+        // The whole message is saved when it is there. Its pieces are only for the screen.
+        let piece = matches!(
+            event,
+            Event::TaskProgress {
+                progress: Progress::Partial(_),
+                ..
+            }
+        );
+        if !piece
+            && let Some(log) = log.lock().unwrap().as_mut()
             && let Ok(line) = serde_json::to_string(&event)
         {
             let _ = writeln!(log, "{line}");
@@ -751,6 +763,9 @@ impl Run<'_> {
                     *detail = detail.replace(&root, "");
                     if *detail == root.trim_end_matches('/') {
                         detail.clear();
+                    }
+                    if let Some((end, _)) = detail.char_indices().nth(DETAIL) {
+                        detail.truncate(end);
                     }
                 }
                 (self.sink)(Event::TaskProgress {
@@ -1342,6 +1357,7 @@ pub(crate) mod tests {
             {
                 return Err("No conversation found".into());
             }
+            on_progress(Progress::Partial("wor".into()));
             on_progress(Progress::Text("working".into()));
             Ok(Reply {
                 text: self
@@ -1398,6 +1414,11 @@ pub(crate) mod tests {
         assert!(asked[1].prompt.ends_with("second"));
         // It said the last answer itself, so it is not told again.
         assert!(!asked[1].prompt.contains("answer 1"));
+
+        // Pieces of a message are for the screen only.
+        let log = project.runs_dir().join(&id).join("events.jsonl");
+        let log = fs::read_to_string(log).unwrap();
+        assert!(log.contains("working") && !log.contains("partial"), "{log}");
 
         let past = history::load(&project, &id);
         assert_eq!(past.request, "first");

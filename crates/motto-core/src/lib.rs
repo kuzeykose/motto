@@ -1,6 +1,7 @@
 //! Everything Motto does that is not UI: flows, conditions, agent CLIs, runs.
 
 pub mod agents;
+pub mod builder;
 pub mod changes;
 pub mod direct;
 pub mod engine;

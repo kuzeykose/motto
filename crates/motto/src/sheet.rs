@@ -1,5 +1,7 @@
 //! One open diagram: its picture, where each agent's model is picked, and its file.
 
+mod builder;
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -9,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Editor, EditorState, InputEvent};
+use gpui_component::input::{Editor, EditorState, InputEvent, TextareaState};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use motto_core::agents::AgentKind;
 use motto_core::flow::{Flow, Step, set_agent};
@@ -17,6 +19,8 @@ use motto_core::flow::{Flow, Step, set_agent};
 use crate::diagram::{Trail, diagram};
 use crate::models::Models;
 use crate::ui;
+
+use builder::Builder;
 
 pub struct Sheet {
     path: Option<PathBuf>,
@@ -26,6 +30,8 @@ pub struct Sheet {
     /// The step whose model is being picked.
     picked: Option<String>,
     models: Entity<Models>,
+    /// What is going on in the Build tab.
+    builder: Builder,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -38,6 +44,25 @@ fn agent_of(step: &Step) -> Option<(AgentKind, Option<&str>)> {
     }
 }
 
+/// How wide the sheet at the side is, in this much room.
+fn side_width(room: f32) -> f32 {
+    (room * 0.6).min(320.)
+}
+
+/// The sheet at the right of a diagram, for what was picked in it.
+fn side(id: &'static str, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    v_flex()
+        .id(id)
+        .flex_shrink_0()
+        .w(px(320.))
+        .max_w(gpui::relative(0.6))
+        .h_full()
+        .overflow_y_scroll()
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+}
+
 impl Sheet {
     pub fn new(models: Entity<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
@@ -45,11 +70,21 @@ impl Sheet {
                 .language("toml")
                 .line_number(true)
         });
+        let prompt = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(5, 16)
+                .placeholder("What should this step do?")
+        });
         let _subscriptions = vec![
             cx.subscribe(&editor, |this, editor, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     let source = editor.read(cx).value().to_string();
                     this.save(&source, cx);
+                }
+            }),
+            cx.subscribe_in(&prompt, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.prompt_changed(window, cx);
                 }
             }),
             cx.observe(&models, |_, _, cx| cx.notify()),
@@ -61,6 +96,7 @@ impl Sheet {
             error: None,
             picked: None,
             models,
+            builder: Builder::new(prompt),
             _subscriptions,
         }
     }
@@ -78,6 +114,8 @@ impl Sheet {
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.path.as_deref() != Some(path) {
             self.picked = None;
+            self.builder.reset();
+            self.select(None, window, cx);
         }
         self.path = Some(path.into());
         self.error = None;
@@ -160,15 +198,16 @@ impl Sheet {
             this.update(cx, |this, cx| this.pick(step, cx));
         });
         let models = self.models.read(cx);
-        v_flex()
+        h_flex()
             .flex_1()
             .min_h_0()
             .w_full()
+            .items_stretch()
             .child(
                 div()
                     .id("canvas")
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
                     .overflow_scroll()
                     .children(self.parsed.as_ref().ok().map(|flow| {
                         diagram(flow, trail, self.picked.as_deref(), models, pick, cx)
@@ -240,15 +279,9 @@ impl Sheet {
         };
         let manages = matches!(kind, Step::Manager(_));
         Some(
-            v_flex()
-                .flex_shrink_0()
-                .w_full()
-                .max_h(px(330.))
+            side("model-side", cx)
                 .p_3()
                 .gap_2()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().popover)
                 .child(
                     h_flex()
                         .gap_1()
@@ -262,6 +295,18 @@ impl Sheet {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(step.clone()),
                         )
+                        .child(
+                            ui::icon_button("close-picker", "x", "Close").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.picked = None;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
                         .children(AgentKind::ALL.map(|kind| {
                             ui::tab(kind.label(), kind == agent)
                                 .small()
@@ -271,15 +316,7 @@ impl Sheet {
                                         this.set_agent(kind, None, window, cx)
                                     }
                                 }))
-                        }))
-                        .child(
-                            ui::icon_button("close-picker", "x", "Close").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.picked = None;
-                                    cx.notify();
-                                },
-                            )),
-                        ),
+                        })),
                 )
                 .when(manages, |d| {
                     d.child(

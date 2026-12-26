@@ -53,6 +53,7 @@ impl Direct {
             start: STEP.into(),
             max_steps: 1,
             steps: IndexMap::from([(STEP.to_owned(), step)]),
+            layout: IndexMap::new(),
         }
     }
 }
