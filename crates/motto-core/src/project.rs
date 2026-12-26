@@ -49,10 +49,10 @@ impl Project {
         fs::create_dir_all(project.flows_dir())?;
         // Projects used to get their own copies of the starters. One that was never changed
         // would hide the library's.
-        for (name, source) in STARTER_FLOWS {
+        for (name, _) in STARTER_FLOWS {
             let own = project.own_flow_path(name);
             if project.library.path(name).exists()
-                && fs::read_to_string(&own).is_ok_and(|text| text == source)
+                && fs::read_to_string(&own).is_ok_and(|text| library::is_starter(name, &text))
             {
                 fs::remove_file(own)?;
             }

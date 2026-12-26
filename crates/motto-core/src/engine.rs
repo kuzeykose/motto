@@ -1200,6 +1200,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn work_that_could_not_run_is_not_repeated() {
+        let play = |name: &str, verdict: &'static str| {
+            play(name, starter("router"), false, move |request| {
+                Ok(if request.prompt.contains("Sort this request") {
+                    r#"{"kind":"code"}"#.into()
+                } else if request.prompt.contains("Review the current code") {
+                    assert_eq!(request.access, Access::Read);
+                    verdict.into()
+                } else {
+                    assert_eq!(request.access, Access::Auto);
+                    "I wrote it".into()
+                })
+            })
+        };
+        let (events, path) = play(
+            "not-run",
+            r#"{"pass": false, "problems": ["a bug"], "not_run": "cargo test: refused"}"#,
+        );
+        assert_eq!(path, "route code review good_enough not_run end");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::ApprovalNeeded { message, .. }
+                if message.contains("cargo test: refused") && message.contains("a bug")
+        )));
+        // Without bugs there is nothing to ask. The answer itself says what did not run.
+        let (_, path) = play(
+            "not-run-pass",
+            r#"{"pass": true, "problems": [], "not_run": "cargo test: refused"}"#,
+        );
+        assert_eq!(path, "route code review good_enough end");
+    }
+
+    #[test]
     fn the_answer_is_the_work_and_not_the_verdict() {
         let (events, path) = play("verdict", starter("router"), true, |request| {
             Ok(if request.prompt.contains("Sort this request") {
@@ -1249,7 +1282,7 @@ pub(crate) mod tests {
                 assert!(request.prompt.contains("worker says hi"));
                 r#"{"finish":"all done"}"#.into()
             } else {
-                assert_eq!(request.access, Access::Edit);
+                assert_eq!(request.access, Access::Auto);
                 "worker says hi".into()
             })
         });

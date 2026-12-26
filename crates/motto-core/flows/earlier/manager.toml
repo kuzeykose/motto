@@ -1,0 +1,11 @@
+name = "Manager"
+description = "Claude plans the work and hands each part to the right agent."
+start = "manage"
+
+[steps.manage]
+type = "manager"
+agent = "claude"
+workers = ["claude", "chatgpt", "grok"]
+access = "edit"        # what the workers may do: read, edit or auto
+max_rounds = 6
+prompt = "{{input}}"

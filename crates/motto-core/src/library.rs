@@ -12,6 +12,21 @@ pub const STARTER_FLOWS: [(&str, &str); 3] = [
     ("compare", include_str!("../flows/compare.toml")),
 ];
 
+/// What some starters used to say. A copy that still says it was never changed.
+const EARLIER_STARTERS: [(&str, &str); 2] = [
+    ("manager", include_str!("../flows/earlier/manager.toml")),
+    ("router", include_str!("../flows/earlier/router.toml")),
+];
+
+fn is_earlier_starter(name: &str, text: &str) -> bool {
+    EARLIER_STARTERS.contains(&(name, text))
+}
+
+/// Whether `text` is a starter as it came with the app, now or earlier.
+pub(crate) fn is_starter(name: &str, text: &str) -> bool {
+    STARTER_FLOWS.contains(&(name, text)) || is_earlier_starter(name, text)
+}
+
 #[derive(Clone, Debug)]
 pub struct Library {
     dir: PathBuf,
@@ -32,12 +47,19 @@ impl Library {
         Self::new(data_dir().join("diagrams"))
     }
 
-    /// Adds the starter diagrams the first time. Later on, one that was removed stays away.
+    /// Adds the starter diagrams the first time. Later on, one that was removed stays away,
+    /// and one that was never changed becomes the current version.
     pub fn prepare(&self) -> io::Result<()> {
         if !self.dir.exists() {
             fs::create_dir_all(&self.dir)?;
             for (name, source) in STARTER_FLOWS {
                 fs::write(self.path(name), source)?;
+            }
+        }
+        for (name, source) in STARTER_FLOWS {
+            let path = self.path(name);
+            if fs::read_to_string(&path).is_ok_and(|text| is_earlier_starter(name, &text)) {
+                fs::write(path, source)?;
             }
         }
         Ok(())
@@ -114,6 +136,26 @@ mod tests {
         library.prepare().unwrap();
         assert_eq!(library.names(), ["compare", "manager"]);
         assert!(library.dir.join("removed/router.toml").is_file());
+    }
+
+    #[test]
+    fn only_starters_that_were_never_changed_are_updated() {
+        let library = temporary("library-update").library;
+        let read = |name| fs::read_to_string(library.path(name)).unwrap();
+        let [(_, manager), (_, router)] = EARLIER_STARTERS;
+        let changed = router.replace("agent = \"grok\"", "agent = \"claude\"");
+        assert_ne!(changed, router);
+        fs::write(library.path("manager"), manager).unwrap();
+        fs::write(library.path("router"), &changed).unwrap();
+        library.prepare().unwrap();
+        assert_eq!(read("manager"), STARTER_FLOWS[0].1);
+        assert_eq!(read("router"), changed);
+
+        fs::write(library.path("router"), router).unwrap();
+        library.remove(&library.path("manager")).unwrap();
+        library.prepare().unwrap();
+        assert_eq!(read("router"), STARTER_FLOWS[1].1);
+        assert!(!library.path("manager").exists());
     }
 
     #[test]

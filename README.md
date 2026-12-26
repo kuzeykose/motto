@@ -130,6 +130,9 @@ agent = "claude"
 model = "opus"
 ```
 
+The library starts with three diagrams: **Manager**, **Router** and **Compare**. When a new version of
+Motto improves one, yours is updated too, unless you changed or removed it.
+
 The library is in `~/Library/Application Support/Motto/diagrams`. Removed diagrams are kept in its
 `removed` folder.
 
@@ -199,6 +202,11 @@ Nobody can answer permission prompts during a run, so each step says what its ag
 - `read` (default): read the folder and search the web
 - `edit`: also change files in the folder
 - `auto`: also run other commands, each checked by that vendor's automatic reviewer
+
+Steps that write code need `auto`, because building and testing are commands. The `code` step of the
+router and the manager's workers have it. The router's reviewer can only read, so it reports bugs and
+does not count a missing build as one. When it finds bugs and the coder also says that something could
+not run, Motto asks you with that reason instead of trying again.
 
 Parallel steps share one folder, so do not let two of them edit the same files.
 

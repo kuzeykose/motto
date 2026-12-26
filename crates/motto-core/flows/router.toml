@@ -46,9 +46,12 @@ prompt = "{{input}}"
 [steps.code]
 type = "agent"
 agent = "claude"
-access = "edit"
+access = "auto"        # needs to build and test
 prompt = """
 {{input}}
+
+If you change code, build it and run its tests, and fix what fails. If something could not run, end
+with what it was and the reason you were given. Do not look for a way around a refusal.
 
 If a review is below, fix what it found.
 {{review.output}}
@@ -59,8 +62,13 @@ next = "review"
 type = "agent"
 agent = "chatgpt"
 prompt = """
-Review the current code in this folder against the request. Look for real bugs only.
-Reply with only JSON: {"pass": true or false, "problems": ["..."]}
+Review the current code in this folder against the request. You can only read, so do not try to
+build or test. Look for real bugs only: say where each one is and how it fails.
+Style, formatting, and builds or tests that nobody ran are not problems.
+Reply with only JSON: {"pass": true or false, "problems": ["..."], "not_run": "..."}
+pass is true when there are no problems.
+not_run is what the author says could not run in their last try, and why. Leave it empty if they
+name nothing, and never put what you could not run yourself there.
 
 Request: {{input}}
 
@@ -69,14 +77,29 @@ What the author says they did:
 """
 next = "good_enough"
 
-# Loops back to Claude at most twice.
+# Loops back to Claude at most twice. Trying again does not help when something could not run.
 [steps.good_enough]
 type = "choice"
 when = [
   { if = "review.json.pass == true", next = "end" },
+  { if = "review.json.not_run", next = "not_run" },
   { if = "code.runs < 3", next = "code" },
 ]
 default = "ask_me"
+
+[steps.not_run]
+type = "approval"
+message = """
+Something could not run:
+{{review.json.not_run}}
+
+The review also found:
+{{review.json.problems}}
+
+Try once more?
+"""
+next = "code"
+on_reject = "end"
 
 [steps.ask_me]
 type = "approval"

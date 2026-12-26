@@ -6,6 +6,6 @@ start = "manage"
 type = "manager"
 agent = "claude"
 workers = ["claude", "chatgpt", "grok"]
-access = "edit"        # what the workers may do: read, edit or auto
+access = "auto"        # what the workers may do: read, edit or auto. Code needs auto to build
 max_rounds = 6
 prompt = "{{input}}"
