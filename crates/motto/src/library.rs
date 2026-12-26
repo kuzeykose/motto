@@ -49,6 +49,13 @@ struct Place {
     own: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Diagram,
+    Build,
+    Edit,
+}
+
 pub struct Diagrams {
     library: Library,
     project: Option<Project>,
@@ -56,7 +63,7 @@ pub struct Diagrams {
     shared: Vec<(String, Result<Flow, String>)>,
     own: Vec<(String, Result<Flow, String>)>,
     opened: Option<Place>,
-    editing: bool,
+    view: View,
     sheet: Entity<Sheet>,
     error: Option<String>,
     _subscription: Subscription,
@@ -83,7 +90,7 @@ impl Diagrams {
             shared: vec![],
             own: vec![],
             opened: None,
-            editing: false,
+            view: View::Diagram,
             _subscription: cx.observe(&sheet, |_, _, cx| cx.notify()),
             sheet,
             error,
@@ -126,7 +133,7 @@ impl Diagrams {
         self.sheet
             .update(cx, |sheet, cx| sheet.open(&path, window, cx));
         self.opened = Some(place);
-        self.editing = false;
+        self.view = View::Diagram;
         self.error = None;
         cx.notify();
     }
@@ -156,9 +163,18 @@ impl Diagrams {
         let ok = added.is_ok();
         self.went(added.map(|name| Place { name, own: false }), window, cx);
         if ok {
-            self.editing = true;
-            self.sheet.update(cx, |sheet, cx| sheet.focus(window, cx));
+            self.look(View::Build, window, cx);
         }
+    }
+
+    fn look(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = view;
+        self.sheet.update(cx, |sheet, cx| match view {
+            View::Diagram => {}
+            View::Build => sheet.arrange(window, cx),
+            View::Edit => sheet.focus(window, cx),
+        });
+        cx.notify();
     }
 
     fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -366,11 +382,12 @@ impl Diagrams {
             }
         });
         let name = place.name.clone();
-        let body = if self.editing {
-            sheet.source()
-        } else {
-            self.sheet
-                .update(cx, |sheet, cx| sheet.picture(&Trail::default(), cx))
+        let body = match self.view {
+            View::Edit => sheet.source(),
+            View::Build => self.sheet.update(cx, |sheet, cx| sheet.build(cx)),
+            View::Diagram => self
+                .sheet
+                .update(cx, |sheet, cx| sheet.picture(&Trail::default(), cx)),
         };
         v_flex()
             .size_full()
@@ -399,16 +416,15 @@ impl Diagrams {
                             .child(ui::note(where_, cx).truncate()),
                     )
                     .children(
-                        [("Diagram", false), ("Edit", true)].map(|(label, editing)| {
-                            ui::tab(label, self.editing == editing)
-                                .small()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.editing = editing;
-                                    if editing {
-                                        this.sheet.update(cx, |sheet, cx| sheet.focus(window, cx));
-                                    }
-                                    cx.notify();
-                                }))
+                        [
+                            ("Diagram", View::Diagram),
+                            ("Build", View::Build),
+                            ("Edit", View::Edit),
+                        ]
+                        .map(|(label, view)| {
+                            ui::tab(label, self.view == view).small().on_click(
+                                cx.listener(move |this, _, window, cx| this.look(view, window, cx)),
+                            )
                         }),
                     )
                     .child(div().w(px(8.)))

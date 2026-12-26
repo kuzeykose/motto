@@ -206,6 +206,8 @@ pub enum Progress {
     Action { did: Did, detail: String },
     /// Something the agent said.
     Text(String),
+    /// More of what it is saying right now. The whole of it follows as a `Text`.
+    Partial(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -248,6 +250,7 @@ fn arguments(request: &Request, prompt_file: &Path) -> Vec<String> {
     match request.agent {
         AgentKind::Claude => {
             add(&["-p", "--output-format", "stream-json", "--verbose"]);
+            add(&["--include-partial-messages"]);
             match request.access {
                 Access::Read => add(&[
                     "--permission-mode=dontAsk",
@@ -293,6 +296,7 @@ fn arguments(request: &Request, prompt_file: &Path) -> Vec<String> {
             add(&[
                 "--output-format",
                 "streaming-messages-json",
+                "--include-partial-messages",
                 "--no-auto-update",
             ]);
             add(&["--prompt-file", &prompt_file.to_string_lossy()]);
@@ -520,6 +524,14 @@ impl Parser {
             self.reply.session = Some(id.into());
         }
         match line["type"].as_str() {
+            Some("stream_event") if line["parent_tool_use_id"].is_null() => {
+                let delta = &line["event"]["delta"];
+                if delta["type"] == "text_delta"
+                    && let Some(text) = delta["text"].as_str().filter(|text| !text.is_empty())
+                {
+                    on_progress(Progress::Partial(text.into()));
+                }
+            }
             // Messages from a subagent carry the id of the tool call that started it.
             Some("assistant") if line["parent_tool_use_id"].is_null() => {
                 for block in line["message"]["content"].as_array().into_iter().flatten() {
@@ -645,7 +657,8 @@ fn action(did: Did, name: &str, input: &Value) -> Progress {
         .next()
         .unwrap_or_default()
         .chars()
-        .take(120)
+        // The way to the project comes off later, and what is left gets shorter then.
+        .take(1000)
         .collect();
     let detail = match did {
         Did::Other => format!("{name} {detail}").trim_end().to_owned(),
@@ -738,6 +751,23 @@ mod tests {
         assert_eq!(parser.reply.text, "PONG");
         assert_eq!(parser.reply.session.as_deref(), Some("05fc"));
         assert_eq!(progress[0], did(Did::Read, "/a.rs"));
+    }
+
+    #[test]
+    fn text_comes_in_pieces() {
+        let (parser, progress) = read(
+            AgentKind::Claude,
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"content":[]}},"parent_tool_use_id":null}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}},"parent_tool_use_id":null}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"PO"}},"parent_tool_use_id":null}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"NG"}},"parent_tool_use_id":null}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a helper"}},"parent_tool_use_id":"toolu_1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"PONG"}]},"parent_tool_use_id":null}"#,
+        );
+        assert_eq!(parser.reply.text, "PONG");
+        let partial = |text: &str| Progress::Partial(text.into());
+        let expected = [partial("PO"), partial("NG"), Progress::Text("PONG".into())];
+        assert_eq!(progress, expected);
     }
 
     #[test]

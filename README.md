@@ -25,12 +25,23 @@ A project is any folder. The sidebar lists the ones you have opened, and the fol
 and how each one stands, its diagrams, and its shared context.
 
 A project can have many chats, and several can work at the same time. A chat keeps going while you
-look at something else, and the dot next to its name turns yellow
-when it needs your answer.
+look at something else, and the dot next to its name turns yellow when it needs your answer. Claude's
+smallest model names each new chat from its first message. Without Claude, the list shows the message.
 
-A chat reads like a conversation: your request, the steps of the diagram, and the answer. While it
-works you see each step live: the files an agent reads and edits, the commands it runs, and what it
-says. Press a step to see all of its work. When the diagram is done, its steps fold into one line.
+**Needs you**, at the top of the sidebar, lists the chats of all open projects that wait for your
+answer, and the ones that finished or failed while you looked at something else. Opening a chat takes
+it off the list. When another app is in front, you also get a Mac notification, with only the chat's
+name and how it stands. Press it to open the chat. macOS asks once if Motto may send them, and
+System Settings > Notifications can change it later.
+
+A chat reads like a conversation: your request, the work, and the answer. Text appears while an agent
+writes it. Claude and Grok send it in pieces; ChatGPT's command line sends whole messages, so those
+flow in once each is done. Between texts, a quiet line says what the agent does now, and then sums it
+up, such as `Read 3 files, ran 1 command`. Press it to see each of them. When the diagram is done,
+the work folds into one line, such as `Worked for 14s`, and the answer stays.
+
+The chat follows new text until you scroll up. The arrow above the message box goes back to the
+latest. The button under an answer copies it.
 
 When a message changed files, a card under the answer lists them with the lines added and removed.
 Press **View changes**, or a file, to read the lines in the **Changes** tab. Motto compares the
@@ -87,7 +98,10 @@ each one belongs to, work that is not in the project yet, its age, and the disk 
 remembers the files of a removed worktree, except ignored ones, and makes it again when you reply in
 its chat. It never removes unsaved work in a worktree it did not make.
 
-Worktrees are in `~/Library/Application Support/Motto/worktrees`.
+Worktrees are in the project's own `.motto/worktrees` folder, one folder per chat. Git ignores them, so
+they never show up as changes. Finder hides `.motto`: press **Cmd + Shift + .** to see it, or press a
+chat's branch name under the message box. Worktrees made by earlier versions stay in
+`~/Library/Application Support/Motto/worktrees` until you remove them.
 Reply to go on with it: the flow runs again with your reply, and each agent remembers its part.
 An agent that missed something reads it first, so you can also send a reply to another flow.
 The **History** tab lists every agent the chat called, by diagram: the model, how long it took, how
@@ -114,6 +128,7 @@ Opening a folder adds `.motto/` to it:
 - `flows/<flow>.md`: the flow's own context, which only its agents read (optional)
 - `runs/`: every answer, image and decision of each run (ignored by git)
 - `journal.md`: one line per run, so later agents can find earlier work (ignored by git)
+- `worktrees/`: the copies of the project that chats work in (ignored by git)
 
 ## Diagrams
 
@@ -132,6 +147,37 @@ model = "opus"
 
 The library is in `~/Library/Application Support/Motto/diagrams`. Removed diagrams are kept in its
 `removed` folder.
+
+### Build a diagram by dragging
+
+The **Build** tab draws the diagram so that you can change it with the mouse. It is next to a chat, and
+on the **Diagrams** page, where **New diagram** opens it. Looking at it changes nothing in the file.
+
+- Drag **Agent**, **Manager**, **Choice**, **Parallel** or **Approval** from the top onto the
+  diagram. Pressing one without dragging adds it in the middle. A parallel step comes with two agents
+  to run.
+- Drag a step, or **End**, anywhere. Drag the empty canvas or scroll to look around. **Center** goes
+  back to the diagram, and **Tidy up** places the steps as the diagram would.
+- To connect a step, drag a dot under it to another step, or click the dot and then the step. Letting
+  go near a step is enough. A step has a dot for each way out: `next` and `error` for an agent, one
+  for each condition and `else` for a choice, `branch`, `next` and `error` for a parallel step, `next`
+  and `no` for an approval.
+- Click a step to open its sheet at the side: its prompt, its model, what it may do, and where it
+  leads to, which can be picked from a list. **Start here** moves where the run begins. **Delete
+  step** takes it out, and sends the lines that led to it to the end. Click a line to remove it.
+- The conditions of a choice are written in the **Edit** tab. **Add condition** gives it a new one.
+
+Everything you do is written to the file, so the **Edit** tab shows it at once, and its comments stay.
+A change that would make the file wrong, such as taking out a step that another still reads, is not
+made, and the reason is shown. Where each step sits is saved in an optional `layout` table. When every
+step has a place there, the diagram uses it. Without one, the diagram places the steps itself.
+
+```toml
+[layout]
+triage = { x = 24, y = 24 }
+route = { x = 24, y = 150 }
+end = { x = 60, y = 400 }
+```
 
 ## How a flow decides what is next
 

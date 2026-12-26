@@ -15,11 +15,12 @@ impl Flows {
         let has_request = self.github.read(cx).request().is_some();
         let shown = match self.tab {
             Tab::Request if !has_request => Tab::Changes,
-            Tab::Diagram | Tab::Edit | Tab::Context if direct => Tab::Changes,
+            Tab::Diagram | Tab::Build | Tab::Edit | Tab::Context if direct => Tab::Changes,
             tab => tab,
         };
         let body = match shown {
             Tab::Diagram => self.diagram_tab(cx),
+            Tab::Build => self.sheet.update(cx, |sheet, cx| sheet.build(cx)),
             Tab::Changes => self.changes_tab(cx),
             Tab::Request => self.github.update(cx, |github, cx| github.request_tab(cx)),
             Tab::History => self.history_tab(cx),
@@ -66,6 +67,7 @@ impl Flows {
                     .children(
                         [
                             ("Diagram", Tab::Diagram),
+                            ("Build", Tab::Build),
                             ("Changes", Tab::Changes),
                             ("Pull request", Tab::Request),
                             ("History", Tab::History),

@@ -22,6 +22,18 @@ pub struct Flow {
     #[serde(default = "default_max_steps")]
     pub max_steps: usize,
     pub steps: IndexMap<String, Step>,
+    /// Where the builder put each step, and `end`. Without a place for every step, the
+    /// diagram places the steps itself.
+    #[serde(default)]
+    pub layout: IndexMap<String, Position>,
+}
+
+/// The top left corner of a step in the diagram.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Position {
+    pub x: f32,
+    pub y: f32,
 }
 
 fn default_max_steps() -> usize {
@@ -202,6 +214,21 @@ pub fn set_agent(
     Ok(changed)
 }
 
+impl Step {
+    /// What can leave this step, left to right. A person drags a line from one of these.
+    pub fn ports(&self) -> Vec<EdgeKind> {
+        match self {
+            Step::Agent(_) | Step::Manager(_) => vec![EdgeKind::Next, EdgeKind::Error],
+            Step::Choice(s) => (0..s.when.len())
+                .map(EdgeKind::If)
+                .chain([EdgeKind::Else])
+                .collect(),
+            Step::Parallel(_) => vec![EdgeKind::Branch, EdgeKind::Next, EdgeKind::Error],
+            Step::Approval(_) => vec![EdgeKind::Next, EdgeKind::Reject],
+        }
+    }
+}
+
 impl Flow {
     pub fn parse(source: &str) -> Result<Self, String> {
         let flow: Flow = toml::from_str(source).map_err(|e| e.to_string())?;
@@ -211,6 +238,13 @@ impl Flow {
 
     fn validate(&self) -> Result<(), String> {
         self.check_target("start", &self.start)?;
+        if let Some(id) = self
+            .layout
+            .keys()
+            .find(|id| *id != END && !self.steps.contains_key(*id))
+        {
+            return Err(format!("`layout` places `{id}`, which is not a step"));
+        }
         if self.start == END {
             return Err("`start` must name a step".into());
         }
@@ -319,6 +353,19 @@ impl Flow {
         }
     }
 
+    /// Whether every step has a place of its own.
+    pub fn is_placed(&self) -> bool {
+        !self.steps.is_empty() && self.steps.keys().all(|id| self.layout.contains_key(id))
+    }
+
+    /// The parallel step that runs this one as a branch.
+    pub fn parallel_of(&self, id: &str) -> Option<&str> {
+        self.steps.iter().find_map(|(name, step)| match step {
+            Step::Parallel(p) if p.branches.iter().any(|b| b == id) => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
     /// Whether any step may change files.
     pub fn writes(&self) -> bool {
         self.steps.values().any(|step| match step {
@@ -384,6 +431,10 @@ impl Flow {
                 add(id, target, EdgeKind::Error);
             }
         }
+        // An agent that is a branch of two parallel steps leaves for the same place twice. It
+        // is one line, so it is drawn and picked as one.
+        let mut seen = HashSet::new();
+        edges.retain(|edge| seen.insert(edge.clone()));
         edges
     }
 }
@@ -423,6 +474,22 @@ mod tests {
             let error = Flow::parse(&agent(extra)).unwrap_err();
             assert!(error.contains(expected), "{extra}: {error}");
         }
+    }
+
+    #[test]
+    fn a_shared_branch_has_one_line_to_what_follows() {
+        let flow = Flow::parse(
+            "name='x'\nstart='p'\n[steps.p]\ntype='parallel'\nbranches=['s']\nnext='x1'\n\
+             [steps.q]\ntype='parallel'\nbranches=['s']\nnext='x1'\n\
+             [steps.s]\ntype='agent'\nagent='grok'\nprompt='hi'\n\
+             [steps.x1]\ntype='approval'\nmessage='a'\n",
+        )
+        .unwrap();
+        let from_s = flow
+            .edges()
+            .into_iter()
+            .filter(|e| e.from == "s" && e.to == "x1");
+        assert_eq!(from_s.count(), 1);
     }
 
     #[test]

@@ -5,6 +5,9 @@ pub(crate) mod changed;
 mod git;
 mod home;
 mod mention;
+mod motion;
+mod name;
+mod needs;
 mod panel;
 mod pick;
 mod place;
@@ -31,6 +34,7 @@ use motto_core::flow::{Edge, EdgeKind};
 use motto_core::history::{self, Item, Listing, Past};
 use motto_core::project::Project;
 
+pub use self::needs::{Need, Told, Why};
 pub use self::place::Here;
 use crate::diagram::{State, Trail};
 use crate::github::GitHub;
@@ -39,6 +43,7 @@ use crate::sheet::Sheet;
 
 use changed::Diff;
 use mention::{Choice, Mention};
+use motion::Motion;
 use place::Place;
 use review::Review;
 
@@ -58,6 +63,8 @@ enum Entry {
         prompt: String,
         /// What the agent did and said so far.
         work: Vec<Progress>,
+        /// What it is saying right now, as far as that came in.
+        saying: String,
         /// When it started, if it did so here.
         begun: Option<Instant>,
         result: Option<(bool, String)>,
@@ -82,6 +89,8 @@ enum Fold {
     Turn(usize),
     /// The work of a task, by its number.
     Task(usize),
+    /// Things that a task did in a row, by its number and where they start in its work.
+    Group(usize, usize),
     /// The rest of the files that a turn changed, by its place in the chat.
     Files(usize),
 }
@@ -95,6 +104,7 @@ const MORE_RUNS: usize = 20;
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Diagram,
+    Build,
     Changes,
     Request,
     History,
@@ -114,6 +124,10 @@ struct RunView {
     entries: Vec<Entry>,
     /// What the person folded or unfolded.
     open: HashMap<Fold, bool>,
+    /// The texts that are still flowing in.
+    reveal: motion::Reveal,
+    /// How many steps the last diagram has. `None` for a chat that was read from the disk.
+    steps: Option<usize>,
     /// When the last turn started, if it did so here.
     begun: Option<Instant>,
     approval: Option<(String, String)>,
@@ -206,6 +220,10 @@ pub struct Flows {
     listed: u64,
     /// Counts what was asked to be shown, so a slow load never replaces a newer click.
     asked: u64,
+    /// Which of those is a saved chat that is still being read.
+    loading: Option<u64>,
+    /// The chats that ended and were not looked at since, oldest first.
+    unseen: Vec<Need>,
     /// The list of diagrams, while one is being mentioned.
     mention: Option<Mention>,
     mention_scroll: ScrollHandle,
@@ -217,6 +235,7 @@ pub struct Flows {
     tab: Tab,
     save_error: Option<String>,
     scroll: ScrollHandle,
+    motion: Motion,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -291,6 +310,8 @@ impl Flows {
             runs_limit: FIRST_RUNS,
             listed: 0,
             asked: 0,
+            loading: None,
+            unseen: vec![],
             mention: None,
             mention_scroll: ScrollHandle::new(),
             dismissed: None,
@@ -299,6 +320,7 @@ impl Flows {
             tab: Tab::Diagram,
             save_error: None,
             scroll: ScrollHandle::new(),
+            motion: Motion::default(),
             _subscriptions,
         };
         this.refresh(window, cx);
@@ -335,6 +357,7 @@ impl Flows {
         self.tab = tab;
         match tab {
             Tab::Diagram | Tab::History => {}
+            Tab::Build => self.sheet.update(cx, |sheet, cx| sheet.arrange(window, cx)),
             Tab::Changes => {
                 self.latest_changes(cx);
                 self.github.update(cx, |github, cx| github.read(cx));
@@ -477,6 +500,9 @@ impl Flows {
             self.drafts.insert(key, content);
         }
         self.shown = shown;
+        self.rest();
+        self.follow(true);
+        self.loading = None;
         self.open_calls.clear();
         self.uncommitted = false;
         self.latest_changes(cx);
@@ -567,9 +593,10 @@ impl Flows {
             .map(|chat| (chat.key, chat.view.flow.clone()));
         if let Some((key, flow)) = going {
             self.go(Shown::Chat(key), flow, window, cx);
-            return self.scroll.scroll_to_bottom();
+            return;
         }
         let sequence = self.asked;
+        self.loading = Some(sequence);
         let project = self.project.clone();
         let task = cx.background_spawn(async move { history::load(&project, &id) });
         cx.spawn_in(window, async move |this, cx| {
@@ -581,16 +608,8 @@ impl Flows {
                 // Its diagram may be gone.
                 let auto = this.auto().map(str::to_owned);
                 let flow = past.flow_id.clone().or(auto);
-                let mut items = past.items.iter();
-                let replied = items.any(|i| matches!(i, Item::Request { .. }));
                 let past = Shown::Past(Box::new((past.id.clone(), RunView::saved(past))));
                 this.go(past, flow, window, cx);
-                // A longer conversation opens where it left off.
-                if replied {
-                    this.scroll.scroll_to_bottom();
-                } else {
-                    this.scroll.set_offset(gpui::Point::default());
-                }
             });
         })
         .detach();
@@ -620,6 +639,7 @@ impl Flows {
         let (tx, rx) = async_channel::unbounded();
         let continues = self.shown_id();
         let flow_name = flow.name.clone();
+        let steps = Some(flow.steps.len());
         let job = Job {
             flow,
             flow_id: target.clone(),
@@ -645,6 +665,7 @@ impl Flows {
                 run.reply(input, &flow_name);
                 run.flow = Some(target);
                 run.flow_name = flow_name;
+                run.steps = steps;
                 run
             }
             None => RunView {
@@ -655,6 +676,8 @@ impl Flows {
                 trail: Trail::default(),
                 entries: vec![],
                 open: HashMap::new(),
+                reveal: HashMap::new(),
+                steps,
                 begun: Some(Instant::now()),
                 approval: None,
                 finished: None,
@@ -673,23 +696,39 @@ impl Flows {
         });
         self.place.sent(continues.is_none());
         self.shown = Shown::Chat(key);
-        self.scroll.scroll_to_bottom();
+        self.follow(false);
         self.input
             .update(cx, |input, cx| input.set_placeholder("Reply", window, cx));
+        let new = continues.is_none();
         cx.spawn(async move |this, cx| {
             let mut first = true;
             while let Ok(event) = rx.recv().await {
+                // Words come in faster than they can be drawn, so they are taken together.
+                let mut events = vec![event];
+                while let Ok(event) = rx.try_recv() {
+                    events.push(event);
+                }
                 // The run's folder exists once it says something, so list it then.
-                let list = std::mem::take(&mut first) || matches!(event, Event::Finished { .. });
+                let began = std::mem::take(&mut first);
+                let ended = |event: &Event| matches!(event, Event::Finished { .. });
+                let list = began || events.iter().any(ended);
                 let told = this.update(cx, |this, cx| {
-                    this.apply(key, event, cx);
+                    for event in events {
+                        this.apply(key, event, cx);
+                    }
                     if list {
                         this.reload_runs(cx);
+                    }
+                    if began && new {
+                        this.name_chat(key, cx);
                     }
                 });
                 if told.is_err() {
                     break;
                 }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
             }
         })
         .detach();
@@ -721,10 +760,13 @@ impl Flows {
     }
 
     fn apply(&mut self, key: u64, event: Event, cx: &mut Context<Self>) {
+        let shown = self.is_shown(key);
+        let mut folds = None;
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
             return;
         };
         let (control, run) = (&chat.control, &mut chat.view);
+        let news = matches!(event, Event::ApprovalNeeded { .. } | Event::Finished { .. });
         match event {
             // `start` showed the reply already.
             Event::Asked { .. } => {}
@@ -777,6 +819,7 @@ impl Flows {
                 title,
                 prompt: String::new(),
                 work: vec![],
+                saying: String::new(),
                 begun: Some(Instant::now()),
                 result: None,
                 files: vec![],
@@ -787,10 +830,23 @@ impl Flows {
                 progress,
             } => {
                 for entry in &mut run.entries {
-                    if let Entry::Task { task, work, .. } = entry
+                    if let Entry::Task {
+                        task, work, saying, ..
+                    } = entry
                         && *task == number
                     {
-                        work.push(progress.clone());
+                        let text = matches!(progress, Progress::Text(_) | Progress::Partial(_));
+                        if shown && text && saying.is_empty() {
+                            run.reveal.insert((number, work.len()), 0);
+                        }
+                        match &progress {
+                            Progress::Partial(more) => saying.push_str(more),
+                            Progress::Text(_) => {
+                                saying.clear();
+                                work.push(progress.clone());
+                            }
+                            Progress::Action { .. } => work.push(progress.clone()),
+                        }
                     }
                 }
             }
@@ -805,6 +861,8 @@ impl Flows {
                 for entry in &mut run.entries {
                     if let Entry::Task {
                         task,
+                        work,
+                        saying,
                         result,
                         files,
                         seconds,
@@ -812,6 +870,10 @@ impl Flows {
                     } = entry
                         && *task == number
                     {
+                        // It was stopped in the middle of a sentence.
+                        if !saying.is_empty() {
+                            work.push(Progress::Text(std::mem::take(saying)));
+                        }
                         *result = Some((ok, output.clone()));
                         *files = made.clone();
                         *seconds = Some(took);
@@ -844,15 +906,24 @@ impl Flows {
             Event::Finished { ok, message } => {
                 run.approval = None;
                 run.finished = Some((ok, message));
+                // The work folds away, so the answer is what is left to read.
+                let replies = run.entries.iter();
+                let turn = replies
+                    .filter(|e| matches!(e, Entry::Request { .. }))
+                    .count();
+                if ok && shown && !run.open.contains_key(&Fold::Turn(turn)) {
+                    folds = Some(Fold::Turn(turn));
+                }
                 if self.is_shown(key) {
                     self.read_place(cx);
                 }
             }
         }
-        // Someone who scrolled up to read is left there.
-        let left = self.scroll.max_offset().y + self.scroll.offset().y;
-        if self.is_shown(key) && left < px(80.) {
-            self.scroll.scroll_to_bottom();
+        if let Some(turn) = folds {
+            self.fold_softly(turn, false, cx);
+        }
+        if news {
+            self.tell(key, cx);
         }
         self.forget_ended();
         cx.notify();
@@ -952,6 +1023,7 @@ impl RunView {
                     title,
                     prompt,
                     work,
+                    saying: String::new(),
                     begun: None,
                     result,
                     files,
@@ -967,6 +1039,8 @@ impl RunView {
             trail,
             entries,
             open: HashMap::new(),
+            reveal: HashMap::new(),
+            steps: None,
             begun: None,
             approval: None,
             finished: past.finished,
@@ -983,10 +1057,11 @@ impl Drop for Flows {
 }
 
 impl Render for Flows {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.is_home() {
             return self.home_page(cx);
         }
+        self.keep_moving(window, cx);
         h_resizable("flows")
             .child(
                 resizable_panel()

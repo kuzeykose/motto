@@ -34,6 +34,7 @@ const REST: Duration = Duration::from_secs(24 * 60 * 60);
 /// Never worth showing, also where no `.gitignore` says so.
 const IGNORED: &str = "\
 /.motto/runs/
+/.motto/worktrees/
 /.motto/journal.md
 .DS_Store
 node_modules/

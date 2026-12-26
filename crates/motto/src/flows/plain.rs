@@ -21,35 +21,62 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// One thing an agent did: an icon, what it did, and to what.
-pub(super) fn action(did: Did, detail: &str) -> (&'static str, &'static str, &str) {
+/// One thing an agent did, and to what.
+pub(super) fn action(did: Did, detail: &str) -> (&'static str, &str) {
     let some = !detail.is_empty();
-    let (icon, verb) = match did {
-        Did::Read => ("file-text", "Read"),
-        Did::Edit if some => ("pencil", "Edited"),
-        Did::Edit => ("pencil", "Edited files"),
-        Did::Run => ("terminal", "Ran"),
-        Did::Search if some => ("search", "Searched for"),
-        Did::Search => ("search", "Searched the files"),
-        Did::Web if detail.starts_with("http") => ("globe", "Opened"),
-        Did::Web if some => ("globe", "Searched the web for"),
-        Did::Web => ("globe", "Searched the web"),
-        Did::Image => ("image", "Made an image"),
-        Did::Other => ("wrench", "Used"),
+    let verb = match did {
+        Did::Read => "Read",
+        Did::Edit if some => "Edited",
+        Did::Edit => "Edited files",
+        Did::Run => "Ran",
+        Did::Search if some => "Searched for",
+        Did::Search => "Searched the files",
+        Did::Web if detail.starts_with("http") => "Opened",
+        Did::Web if some => "Searched the web for",
+        Did::Web => "Searched the web",
+        Did::Image => "Made an image",
+        Did::Other => "Used",
     };
-    (icon, verb, detail)
+    (verb, detail)
 }
 
 /// What an agent is doing now, in one line.
 pub(super) fn doing(work: &[Progress]) -> String {
     match work.last() {
         None => "Thinking".into(),
-        Some(Progress::Text(text)) => first_line(text),
+        Some(Progress::Text(text) | Progress::Partial(text)) => first_line(text),
         Some(Progress::Action { did, detail }) => {
-            let (_, verb, detail) = action(*did, detail);
+            let (verb, detail) = now(*did, detail);
             format!("{verb} {detail}").trim_end().to_owned()
         }
     }
+}
+
+/// What an agent does right now, and to what.
+pub(super) fn now(did: Did, detail: &str) -> (&'static str, &str) {
+    let some = !detail.is_empty();
+    let verb = match did {
+        Did::Read => "Reading",
+        Did::Edit if some => "Editing",
+        Did::Edit => "Editing files",
+        Did::Run => "Running",
+        Did::Search if some => "Searching for",
+        Did::Search => "Searching the files",
+        Did::Web if detail.starts_with("http") => "Opening",
+        Did::Web if some => "Searching the web for",
+        Did::Web => "Searching the web",
+        Did::Image => "Making an image",
+        Did::Other => "Using",
+    };
+    (verb, detail)
+}
+
+/// The part of a message that came in so far. `None` while it is JSON, which only reads well
+/// when all of it is there.
+pub(super) fn partial(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let data = text.starts_with('{') || text.starts_with("```json") || "```json".starts_with(text);
+    (!data).then_some(text)
 }
 
 /// All of an agent's work in one line, such as `Read 4 files, ran 1 command`.
@@ -195,6 +222,15 @@ mod tests {
     }
 
     #[test]
+    fn half_a_message() {
+        assert_eq!(partial("\nHello th"), Some("Hello th"));
+        assert_eq!(partial("```rust\nfn"), Some("```rust\nfn"));
+        for hidden in ["", "``", "```json\n{", "{\"pass\": tr"] {
+            assert_eq!(partial(hidden), None, "{hidden}");
+        }
+    }
+
+    #[test]
     fn sums_up_work() {
         let did = |did, detail: &str| Progress::Action {
             did,
@@ -208,7 +244,7 @@ mod tests {
             did(Did::Run, "cargo test"),
         ];
         assert_eq!(summary(&work), "Read 1 file, ran 2 commands");
-        assert_eq!(doing(&work), "Ran cargo test");
+        assert_eq!(doing(&work), "Running cargo test");
         assert_eq!(summary(&[]), "");
     }
 

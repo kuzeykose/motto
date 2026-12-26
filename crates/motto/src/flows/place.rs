@@ -147,11 +147,6 @@ impl Flows {
             let _ = this.update(cx, |this, cx| {
                 if this.place.read == read {
                     this.place.waiting = Some(waiting);
-                    // The bar takes some room, so the end of the chat stays in view.
-                    let left = this.scroll.max_offset().y + this.scroll.offset().y;
-                    if left < px(80.) {
-                        this.scroll.scroll_to_bottom();
-                    }
                     cx.notify();
                 }
             });

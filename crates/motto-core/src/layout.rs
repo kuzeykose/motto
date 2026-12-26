@@ -26,12 +26,24 @@ pub struct PlacedEdge {
     pub points: Vec<(f32, f32)>,
     /// Goes back up, so `points` is a square detour around the side and not a curve.
     pub back: bool,
+    /// How far a curve at least goes straight down before it turns, so that it also leaves
+    /// from below when what it leads to is beside or above.
+    pub reach: f32,
+}
+
+impl PlacedEdge {
+    /// How far the curve from `a` to `b` leans down from `a` and up from `b`.
+    pub fn bend(&self, a: (f32, f32), b: (f32, f32)) -> f32 {
+        ((b.1 - a.1) / 2.).max(self.reach)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub nodes: Vec<(String, Rect)>,
     pub edges: Vec<PlacedEdge>,
+    /// Where lines can be pulled from. Only when the steps are placed by the file.
+    pub ports: Vec<Port>,
     pub width: f32,
     pub height: f32,
 }
@@ -43,7 +55,7 @@ enum Slot {
     Pass(usize, usize),
 }
 
-fn node_size(flow: &Flow, id: &str) -> (f32, f32) {
+pub fn node_size(flow: &Flow, id: &str) -> (f32, f32) {
     match flow.steps.get(id) {
         None => (90., 32.),
         Some(Step::Choice(s)) => (
@@ -55,6 +67,9 @@ fn node_size(flow: &Flow, id: &str) -> (f32, f32) {
 }
 
 pub fn layout(flow: &Flow) -> Layout {
+    if flow.is_placed() {
+        return trimmed(placed(flow));
+    }
     let edges = flow.edges();
     let mut out: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, edge) in edges.iter().enumerate() {
@@ -241,6 +256,7 @@ pub fn layout(flow: &Flow) -> Layout {
                 edge: edge.clone(),
                 points,
                 back: back.contains(&i),
+                reach: 0.,
             }
         })
         .collect();
@@ -256,8 +272,141 @@ pub fn layout(flow: &Flow) -> Layout {
     Layout {
         nodes,
         edges: placed_edges,
+        ports: Vec::new(),
         width: MARGIN * 2. + widest + LANE * lanes as f32,
         height: y - GAP_Y + MARGIN,
+    }
+}
+
+/// Where a line from a step starts, and whether something is attached to it.
+#[derive(Clone, Debug)]
+pub struct Port {
+    pub step: String,
+    pub kind: EdgeKind,
+    pub x: f32,
+    pub y: f32,
+    pub linked: bool,
+}
+
+/// Moves the diagram so that it starts at the margin, wherever on the canvas it was built.
+fn trimmed(mut layout: Layout) -> Layout {
+    let lines = layout.edges.iter().flat_map(|e| &e.points).copied();
+    let corners = layout.nodes.iter().map(|(_, r)| (r.x, r.y));
+    let (x, y) = lines
+        .chain(corners)
+        .fold((f32::MAX, f32::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
+    let (dx, dy) = (MARGIN - x, MARGIN - y);
+    for (_, rect) in &mut layout.nodes {
+        rect.x += dx;
+        rect.y += dy;
+    }
+    for at in layout.edges.iter_mut().flat_map(|e| &mut e.points) {
+        *at = (at.0 + dx, at.1 + dy);
+    }
+    for port in &mut layout.ports {
+        port.x += dx;
+        port.y += dy;
+    }
+    layout.width += dx;
+    layout.height += dy;
+    layout
+}
+
+/// The diagram as the builder placed it: each step exactly where the file says, which can be
+/// left of or above the start, and each line leaving from the port of its kind.
+pub fn placed(flow: &Flow) -> Layout {
+    let edges = flow.edges();
+    let at = |id: &str| flow.layout.get(id).map(|p| (p.x, p.y));
+    let mut rects: HashMap<&str, Rect> = HashMap::new();
+    for id in flow.steps.keys() {
+        let (x, y) = at(id).unwrap_or_default();
+        let (w, h) = node_size(flow, id);
+        rects.insert(id, Rect { x, y, w, h });
+    }
+    let left = rects.values().map(|r| r.x).fold(f32::MAX, f32::min);
+    let right = rects.values().map(|r| r.x + r.w).fold(f32::MIN, f32::max);
+    let bottom = rects.values().map(|r| r.y + r.h).fold(f32::MIN, f32::max);
+    let (w, h) = node_size(flow, END);
+    let (x, y) = at(END).unwrap_or(((left + right - w) / 2., bottom + GAP_Y));
+    rects.insert(END, Rect { x, y, w, h });
+    let right = right.max(x + w);
+    let bottom = bottom.max(y + h);
+
+    let mut ports = Vec::new();
+    for (id, step) in &flow.steps {
+        // A branch has no way out of its own: the parallel step decides what is next.
+        if flow.parallel_of(id).is_some() {
+            continue;
+        }
+        let kinds = step.ports();
+        let rect = rects[id.as_str()];
+        for (k, &kind) in kinds.iter().enumerate() {
+            let linked = match (step, kind) {
+                (Step::Parallel(p), EdgeKind::Next) => p.next.is_some(),
+                _ => edges.iter().any(|e| e.from == *id && e.kind == kind),
+            };
+            ports.push(Port {
+                step: id.clone(),
+                kind,
+                x: rect.x + rect.w * (k + 1) as f32 / (kinds.len() + 1) as f32,
+                y: rect.y + rect.h,
+                linked,
+            });
+        }
+    }
+
+    let mut lanes = 0;
+    let mut far = right;
+    let placed_edges = edges
+        .iter()
+        .map(|edge| {
+            let from = rects[edge.from.as_str()];
+            let to = rects[edge.to.as_str()];
+            let start = ports
+                .iter()
+                .find(|p| p.step == edge.from && p.kind == edge.kind)
+                .map_or((from.x + from.w / 2., from.y + from.h), |p| (p.x, p.y));
+            let end = (to.x + to.w / 2., to.y);
+            // Straight above there is no room for a curve, so the line goes around the two.
+            let beside = to.x > from.x + from.w || to.x + to.w < from.x;
+            let back = to.y < from.y + from.h && !beside;
+            let points = if back {
+                lanes += 1;
+                let lane = (from.x + from.w).max(to.x + to.w) + LANE + 8. * (lanes - 1) as f32;
+                far = far.max(lane);
+                let (below, above) = (start.1 + 18., end.1 - 18.);
+                vec![
+                    start,
+                    (start.0, below),
+                    (lane, below),
+                    (lane, above),
+                    (end.0, above),
+                    end,
+                ]
+            } else {
+                vec![start, end]
+            };
+            PlacedEdge {
+                edge: edge.clone(),
+                points,
+                back,
+                reach: 44.,
+            }
+        })
+        .collect();
+
+    let mut nodes: Vec<(String, Rect)> = flow
+        .steps
+        .keys()
+        .map(|id| (id.clone(), rects[id.as_str()]))
+        .collect();
+    nodes.push((END.into(), rects[END]));
+    Layout {
+        nodes,
+        edges: placed_edges,
+        ports,
+        width: far + MARGIN,
+        height: bottom + MARGIN,
     }
 }
 

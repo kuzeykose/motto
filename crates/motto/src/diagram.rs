@@ -11,7 +11,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, h_flex};
 use motto_core::agents::AgentKind;
 use motto_core::flow::{END, Edge, EdgeKind, Flow, Step};
-use motto_core::layout::{HEADER_HEIGHT, PlacedEdge, ROW_HEIGHT, Rect, layout};
+use motto_core::layout::{HEADER_HEIGHT, Layout, PlacedEdge, ROW_HEIGHT, Rect, layout};
 
 use crate::models::Models;
 use crate::ui::agent_color;
@@ -96,8 +96,21 @@ pub fn diagram(
     pick: Pick,
     cx: &App,
 ) -> impl IntoElement + use<> {
+    draw(flow, layout(flow), trail, picked, models, Some(pick), cx)
+}
+
+/// The diagram placed as `layout` says. With `pick`, pressing an agent calls it. Without, the
+/// steps do not react, and whoever draws them handles the mouse.
+pub fn draw(
+    flow: &Flow,
+    layout: Layout,
+    trail: &Trail,
+    picked: Option<&str>,
+    models: &Models,
+    pick: Option<Pick>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let layout = layout(flow);
     let (idle, active) = (theme.muted_foreground.opacity(0.45), theme.primary);
     let labels: Vec<_> = layout
         .edges
@@ -116,7 +129,8 @@ pub fn diagram(
                 _ => return None,
             };
             let (x, y) = placed.points[0];
-            let (x, y) = if placed.back {
+            // One that leaves from the side has its name there, any other below.
+            let (x, y) = if placed.back && placed.points[1].1 == y {
                 (x + 4., y - 9.)
             } else {
                 (x - 9., y + 5.)
@@ -178,7 +192,7 @@ pub fn diagram(
                 state: trail.steps.get(id).copied(),
                 picked: picked == Some(id),
             };
-            node(flow, id, *rect, look, models, &pick, cx)
+            node(flow, id, *rect, look, models, pick.as_ref(), cx)
         }))
         .children(labels)
 }
@@ -201,8 +215,8 @@ fn paint_edge(
         if edge.back {
             line.line_to(at((x1, y1)));
         } else {
-            let middle = (y0 + y1) / 2.;
-            line.cubic_bezier_to(at((x1, y1)), at((x0, middle)), at((x1, middle)));
+            let bend = edge.bend((x0, y0), (x1, y1));
+            line.cubic_bezier_to(at((x1, y1)), at((x0, y0 + bend)), at((x1, y1 - bend)));
         }
     }
     if let Ok(path) = line.build() {
@@ -237,7 +251,7 @@ fn node(
     rect: Rect,
     Look { state, picked }: Look,
     models: &Models,
-    pick: &Pick,
+    pick: Option<&Pick>,
     cx: &App,
 ) -> gpui::Div {
     let theme = cx.theme();
@@ -329,11 +343,11 @@ fn node(
             )
     };
     let has_agent = matches!(&flow.steps[id], Step::Agent(_) | Step::Manager(_));
-    let (step, pick) = (id.to_owned(), pick.clone());
+    let step = id.to_owned();
     base.rounded(px(8.))
         .overflow_hidden()
         // Behind the words, so its hover color does not cover them.
-        .when(has_agent, |d| {
+        .when_some(pick.filter(|_| has_agent).cloned(), |d, pick| {
             d.child(
                 Button::new(gpui::SharedString::from(format!("node-{id}")))
                     .ghost()

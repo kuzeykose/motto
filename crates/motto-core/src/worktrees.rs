@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use crate::changes::{Git, Record, last_index, short_hash};
+use crate::changes::{Git, Record, last_index};
 use crate::history;
 use crate::project::Project;
 use crate::repository::git;
@@ -81,10 +81,18 @@ pub fn problem(project: &Project) -> Option<&'static str> {
     }
 }
 
-/// Where the worktrees of a project go.
-fn home(project: &Project) -> PathBuf {
-    let name = format!("{}-{}", project.name(), short_hash(&project.folder));
-    project.library.data().join("worktrees").join(name)
+/// Makes the folder for a project's worktrees, inside the project where they are easy to find.
+/// Older chats may still have theirs in the app's own folder.
+fn home(project: &Project) -> Result<PathBuf, String> {
+    let home = project.worktrees_dir();
+    let make = || {
+        fs::create_dir_all(&home)?;
+        // The folder ignores itself, so the project's own ignore files stay as they are.
+        fs::write(home.join(".gitignore"), "*\n")?;
+        // Git tells the real path later on, so that is the one to remember.
+        home.canonicalize()
+    };
+    make().map_err(|e| format!("Could not make {}: {e}", home.display()))
 }
 
 /// A short name for a branch and a folder.
@@ -223,11 +231,7 @@ pub fn create(project: &Project, run: &Path, request: &str) -> Result<Worktree, 
     };
     // Git cannot have both a branch `motto` and a branch `motto/x`.
     let start = if taken("motto") { "motto-" } else { "motto/" };
-    // Git tells the real path later on, so that is the one to remember.
-    let home = home(project);
-    let home = fs::create_dir_all(&home)
-        .and_then(|()| home.canonicalize())
-        .map_err(|e| format!("Could not make {}: {e}", home.display()))?;
+    let home = home(project)?;
     let slug = slug(request);
     let (branch, top) = (1..)
         .map(|n| match n {
@@ -751,12 +755,14 @@ mod tests {
         test.write("build/out", "built\n");
         test.write(".env", "KEY=1\n");
         test.write(".venv/bin/python", "x\n");
-        let status = git(&project.folder, &["status", "--porcelain"]).unwrap();
+        let status = ["status", "--porcelain", "--untracked-files=all"];
+        let before = git(&project.folder, &status).unwrap();
 
         let run = test.run("1");
         let place = create(project, &run, "Do it").unwrap();
         assert_eq!(place.branch, "motto/do-it");
-        assert!(place.files.ends_with("do-it/app"));
+        let home = project.folder.join(".motto/worktrees");
+        assert_eq!(place.files, home.join("do-it/app"));
         let there = |name: &str| see(&place.files, name);
         assert_eq!(there("a.txt"), LONG.replace('1', "one"));
         assert_eq!(there("src/new.txt"), "new\n");
@@ -764,12 +770,15 @@ mod tests {
         assert_eq!(there("build/out") + &there(".env"), "built\nKEY=1\n");
         assert!(!place.files.join(".venv").exists());
         // The project does not notice.
-        let after = git(&project.folder, &["status", "--porcelain"]).unwrap();
-        assert_eq!(after, status);
+        assert_eq!(git(&project.folder, &status).unwrap(), before);
         assert_eq!(waiting(project, &run).unwrap(), Vec::<String>::new());
         // Another chat with the same words.
         let second = create(project, &test.run("2"), "do it").unwrap();
         assert_eq!(second.branch, "motto/do-it-2");
+        // The first copy is not in the second, and cleaning up leaves both.
+        assert!(!second.files.join(".motto/worktrees").exists());
+        git(&project.folder, &["clean", "-fdxq", ".motto/worktrees"]).unwrap();
+        assert!(place.files.join("a.txt").exists() && second.files.join("a.txt").exists());
 
         // Both change, in different places.
         write(&place.files, "a.txt", &there("a.txt").replace('9', "nine"));

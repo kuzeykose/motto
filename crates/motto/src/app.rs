@@ -1,5 +1,7 @@
 //! The window: the projects, which one is showing, and which of its screens.
 
+mod needs;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -17,10 +19,11 @@ use motto_core::project::Project;
 use motto_core::projects::{self, Projects};
 
 use crate::diagram::State;
-use crate::flows::{Flows, OpenContext};
+use crate::flows::{Flows, OpenContext, Told};
 use crate::github::GitHub;
 use crate::library::{Diagrams, Use};
 use crate::models::Models;
+use crate::settings::Settings;
 use crate::ui;
 use crate::usage::Usage;
 use crate::worktrees::{OpenChat, Worktrees};
@@ -31,6 +34,7 @@ enum Screen {
     Flows,
     Diagrams,
     Worktrees,
+    Settings,
     Context,
 }
 
@@ -38,7 +42,7 @@ struct Open {
     project: Project,
     flows: Entity<Flows>,
     context: Entity<EditorState>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 pub struct Motto {
@@ -63,7 +67,10 @@ pub struct Motto {
     models: Entity<Models>,
     diagrams: Entity<Diagrams>,
     worktrees: Entity<Worktrees>,
+    settings: Entity<Settings>,
     github: Entity<GitHub>,
+    /// The notifications that the system still shows.
+    notified: HashSet<String>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -73,21 +80,15 @@ impl Motto {
         let models = cx.new(|_| Models::default());
         let diagrams = cx.new(|cx| Diagrams::new(models.clone(), window, cx));
         let worktrees = cx.new(|_| Worktrees::new());
+        let usage = cx.new(|_| Usage::new());
+        let settings = cx.new(|cx| Settings::new(models.clone(), usage.clone(), cx));
         let github = cx.new(|cx| GitHub::new(window, cx));
         let _subscriptions = vec![
             cx.subscribe_in(
                 &worktrees,
                 window,
                 |this, _, event: &OpenChat, window, cx| {
-                    let id = event.id.clone();
-                    if this.open(&event.project, window, cx)
-                        && let Some(open) = this.current()
-                    {
-                        open.flows
-                            .clone()
-                            .update(cx, |flows, cx| flows.open_run(id, window, cx));
-                        this.show(Screen::Flows, window, cx);
-                    }
+                    this.open_chat(&event.project, event.id.clone(), window, cx);
                 },
             ),
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -99,6 +100,7 @@ impl Motto {
                     this.refresh_missing(cx);
                     // Somebody may have committed in a terminal.
                     this.github.update(cx, |github, cx| github.read(cx));
+                    this.see(window, cx);
                 }
             }),
             cx.subscribe_in(&diagrams, window, |this, _, event: &Use, window, cx| {
@@ -113,6 +115,7 @@ impl Motto {
         ];
         let mut this = Self {
             worktrees,
+            settings,
             github,
             projects: Projects::load(data_dir()),
             opened: vec![],
@@ -123,9 +126,10 @@ impl Motto {
             stale: HashSet::new(),
             sidebar: true,
             screen: Screen::Flows,
-            usage: cx.new(|_| Usage::new()),
+            usage,
             models,
             diagrams,
+            notified: HashSet::new(),
             error: None,
             _subscriptions,
         };
@@ -138,6 +142,7 @@ impl Motto {
         }
         this.refresh_missing(cx);
         Self::watch_missing(cx);
+        Self::listen(window, cx);
         this
     }
 
@@ -241,6 +246,24 @@ impl Motto {
         true
     }
 
+    /// Shows one chat of a project.
+    fn open_chat(
+        &mut self,
+        folder: &Path,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open(folder, window, cx)
+            && let Some(open) = self.current()
+        {
+            open.flows
+                .clone()
+                .update(cx, |flows, cx| flows.open_run(id, window, cx));
+            self.show(Screen::Flows, window, cx);
+        }
+    }
+
     fn load(&self, project: Project, window: &mut Window, cx: &mut Context<Self>) -> Open {
         let context = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -268,12 +291,17 @@ impl Motto {
                 this.github
                     .update(cx, |github, cx| github.follow(&flows, window, cx));
             }
+            this.see(window, cx);
+        });
+        let folder = project.folder.clone();
+        let tells = cx.subscribe_in(&flows, window, move |this, _, event: &Told, window, cx| {
+            this.told(&folder, &event.0, window, cx);
         });
         Open {
             flows,
             context,
             project,
-            _subscriptions: [saves, opens, moves],
+            _subscriptions: [saves, opens, moves, tells],
         }
     }
 
@@ -304,7 +332,7 @@ impl Motto {
         let Some(open) = self.current() else { return };
         match self.screen {
             Screen::Flows => open.flows.update(cx, |flows, cx| flows.focus(window, cx)),
-            Screen::Diagrams | Screen::Worktrees => {}
+            Screen::Diagrams | Screen::Worktrees | Screen::Settings => {}
             Screen::Context => open
                 .context
                 .update(cx, |editor, cx| editor.focus(window, cx)),
@@ -351,6 +379,7 @@ impl Motto {
                 self.worktrees
                     .update(cx, |worktrees, cx| worktrees.show(projects, cx));
             }
+            (Screen::Settings, _) => self.settings.update(cx, |settings, cx| settings.show(cx)),
             (Screen::Diagrams, open) => {
                 let project = open.map(|open| open.project.clone());
                 self.diagrams
@@ -358,6 +387,8 @@ impl Motto {
             }
             _ => {}
         }
+        // Later, since whoever calls this may be about to open another chat.
+        cx.defer_in(window, |this, window, cx| this.see(window, cx));
         self.focus(window, cx);
         cx.notify();
     }
@@ -399,6 +430,7 @@ impl Motto {
         let current = self.current();
         let on_diagrams = self.screen == Screen::Diagrams;
         let on_worktrees = self.screen == Screen::Worktrees;
+        let on_settings = self.screen == Screen::Settings;
         let blank = current.is_some_and(|open| open.flows.read(cx).is_blank());
         let on_new = self.screen == Screen::Flows && blank;
         v_flex()
@@ -450,6 +482,7 @@ impl Motto {
                             })),
                     ),
             )
+            .children(self.needs_you(cx))
             .child(
                 h_flex()
                     .pl_4()
@@ -494,7 +527,15 @@ impl Motto {
                     .p_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(self.usage.clone()),
+                    .child(self.usage.clone())
+                    .child(
+                        ui::row("settings", "settings", "Settings")
+                            .toggled(on_settings)
+                            .when(on_settings, |row| row.bg(accent))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show(Screen::Settings, window, cx)
+                            })),
+                    ),
             )
     }
 
@@ -760,6 +801,7 @@ impl Render for Motto {
         let screen = match self.current() {
             _ if self.screen == Screen::Diagrams => self.diagrams.clone().into_any_element(),
             _ if self.screen == Screen::Worktrees => self.worktrees.clone().into_any_element(),
+            _ if self.screen == Screen::Settings => self.settings.clone().into_any_element(),
             None => v_flex()
                 .size_full()
                 .child(
@@ -784,7 +826,7 @@ impl Render for Motto {
                 )
                 .into_any_element(),
             Some(open) => match self.screen {
-                Screen::Diagrams | Screen::Worktrees | Screen::Flows => open.flows.clone().into_any_element(),
+                Screen::Diagrams | Screen::Worktrees | Screen::Settings | Screen::Flows => open.flows.clone().into_any_element(),
                 Screen::Context => v_flex()
                     .size_full()
                     .child(

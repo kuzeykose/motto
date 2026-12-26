@@ -40,11 +40,23 @@ impl Usage {
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.open = open;
         if open {
-            for i in 0..self.rows.len() {
-                self.ask(i, cx);
-            }
+            self.refresh(cx);
         }
         cx.notify();
+    }
+
+    /// Asks every agent again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        for i in 0..self.rows.len() {
+            self.ask(i, cx);
+        }
+        cx.notify();
+    }
+
+    /// One card for each agent, to show on a page of their own.
+    pub fn cards(&self, cx: &gpui::App) -> Vec<gpui::AnyElement> {
+        let cards = self.rows.iter().map(|row| card(row, cx).into_any_element());
+        cards.collect()
     }
 
     fn ask(&mut self, i: usize, cx: &mut Context<Self>) {

@@ -90,6 +90,11 @@ impl Project {
         self.dir().join("runs")
     }
 
+    /// Where chats get their own copies of the project.
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.dir().join("worktrees")
+    }
+
     pub fn journal_path(&self) -> PathBuf {
         self.dir().join("journal.md")
     }

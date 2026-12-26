@@ -23,6 +23,7 @@ impl Library {
     }
 
     /// The app's own folder, which the library is in.
+    #[cfg(test)]
     pub(crate) fn data(&self) -> &Path {
         self.dir.parent().unwrap_or(&self.dir)
     }
