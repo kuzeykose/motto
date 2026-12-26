@@ -1,6 +1,7 @@
 //! The chats that want the person's attention.
 
-use gpui::{Context, EventEmitter};
+use gpui::{App, Context, EventEmitter, Hsla};
+use gpui_component::ActiveTheme;
 
 use motto_core::history;
 
@@ -23,6 +24,15 @@ impl Why {
             Why::Failed => "Failed",
             Why::Finished => "Finished",
             Why::Marked => "Marked as unread",
+        }
+    }
+
+    /// The color of its light.
+    pub fn color(self, cx: &App) -> Hsla {
+        match self {
+            Why::Failed => cx.theme().danger,
+            Why::Finished => cx.theme().success,
+            Why::Waiting | Why::Marked => cx.theme().info,
         }
     }
 }
@@ -53,7 +63,7 @@ impl Need {
 }
 
 /// The first line of the chat's first message.
-fn title(run: &RunView) -> String {
+pub(super) fn title(run: &RunView) -> String {
     let mut lines = run.request.lines().map(str::trim);
     let first = lines.find(|line| !line.is_empty());
     first.unwrap_or(&run.flow_name).to_owned()

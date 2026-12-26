@@ -38,14 +38,6 @@ impl Flows {
         self.choices.iter().find(|c| c.name == self.selected)
     }
 
-    /// What a new chat starts with. `None` keeps what is picked, for a message that was begun
-    /// on the project's page or in an empty chat and moves between the two.
-    pub(super) fn for_new_chat(&self, cx: &Context<Self>) -> Option<String> {
-        let begun =
-            (self.is_home() || self.is_blank()) && !self.input.read(cx).value().trim().is_empty();
-        self.auto().filter(|_| !begun).map(str::to_owned)
-    }
-
     /// What the next message goes to: a diagram's name, or the id of one model.
     pub(super) fn target(&self) -> String {
         match &self.direct {

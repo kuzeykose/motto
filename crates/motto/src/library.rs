@@ -1,12 +1,13 @@
 //! The diagrams screen: every diagram as a card, and one of them opened up.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
@@ -42,7 +43,13 @@ const CARD: f32 = 250.;
 /// The person wants to run this diagram in the current project.
 pub struct Use(pub String);
 
-#[derive(Clone, PartialEq)]
+/// The person wants this diagram in a tab of its own.
+pub struct Apart {
+    pub name: String,
+    pub own: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Place {
     name: String,
     /// Whether only the current project has it.
@@ -64,12 +71,15 @@ pub struct Diagrams {
     own: Vec<(String, Result<Flow, String>)>,
     opened: Option<Place>,
     view: View,
+    /// How each one was looked at last, for when a tab goes back to it.
+    views: HashMap<PathBuf, View>,
     sheet: Entity<Sheet>,
     error: Option<String>,
     _subscription: Subscription,
 }
 
 impl EventEmitter<Use> for Diagrams {}
+impl EventEmitter<Apart> for Diagrams {}
 
 fn read(path: PathBuf) -> Result<Flow, String> {
     let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -91,17 +101,51 @@ impl Diagrams {
             own: vec![],
             opened: None,
             view: View::Diagram,
+            views: HashMap::new(),
             _subscription: cx.observe(&sheet, |_, _, cx| cx.notify()),
             sheet,
             error,
         }
     }
 
-    /// Shows all cards, for the project that is open now.
-    pub fn show(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
+    /// Shows one diagram or all cards, for the project that is open now.
+    pub fn show(
+        &mut self,
+        project: Option<Project>,
+        place: Option<(String, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.project = project;
         self.opened = None;
+        self.error = None;
         self.reload(cx);
+        if let Some((name, own)) = place.filter(|(name, own)| self.has(name, *own)) {
+            let place = Place { name, own };
+            let view = self.views.get(&self.path(&place)).copied();
+            self.open(place, window, cx);
+            if let Some(view) = view.filter(|view| *view != View::Diagram) {
+                self.look(view, window, cx);
+            }
+        }
+    }
+
+    /// The diagram that is open, and whether only the project has it.
+    pub fn at(&self) -> Option<(String, bool)> {
+        let place = self.opened.as_ref()?;
+        Some((place.name.clone(), place.own))
+    }
+
+    pub fn has(&self, name: &str, own: bool) -> bool {
+        let list = if own { &self.own } else { &self.shared };
+        list.iter().any(|(there, _)| there == name)
+    }
+
+    /// What the open diagram calls itself.
+    pub fn title(&self, cx: &App) -> Option<String> {
+        let place = self.opened.as_ref()?;
+        let flow = self.sheet.read(cx).flow();
+        Some(flow.map_or_else(|_| place.name.clone(), |flow| flow.name.clone()))
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -169,6 +213,9 @@ impl Diagrams {
 
     fn look(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.view = view;
+        if let Some(place) = &self.opened {
+            self.views.insert(self.path(place), view);
+        }
         self.sheet.update(cx, |sheet, cx| match view {
             View::Diagram => {}
             View::Build => sheet.arrange(window, cx),
@@ -258,7 +305,14 @@ impl Diagrams {
             .h(px(226.))
             .p_0()
             .rounded(px(12.))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(place.clone(), window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers().platform {
+                    let Place { name, own } = place.clone();
+                    cx.emit(Apart { name, own });
+                } else {
+                    this.open(place.clone(), window, cx);
+                }
+            }))
             .child(
                 v_flex()
                     .size_full()

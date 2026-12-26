@@ -4,6 +4,7 @@ use gpui::{AppContext, Context};
 use motto_core::history;
 
 use super::Flows;
+use super::needs::title;
 
 impl Flows {
     /// Has a small model name the chat in `key`, which just got its folder. Until then, and when
@@ -25,8 +26,18 @@ impl Flows {
     }
 
     /// What lists call a chat.
-    pub(super) fn name_of(&self, id: &str) -> Option<String> {
-        let row = self.runs.rows.iter().find(|row| row.id == id)?;
-        Some(row.request.clone())
+    pub fn name_of(&self, id: &str) -> Option<String> {
+        let mut rows = self.runs.rows.iter().chain(self.archived.iter().flatten());
+        let row = rows.find(|row| row.id == id)?;
+        Some(match row.request.as_str() {
+            "" => row.flow_name.clone(),
+            request => request.to_owned(),
+        })
+    }
+
+    /// What the chat on screen started with, if it is this one.
+    pub fn first_line(&self, id: &str) -> Option<String> {
+        let shown = self.shown_id().is_some_and(|shown| shown == id);
+        self.shown().filter(|_| shown).map(title)
     }
 }

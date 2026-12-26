@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 
+use super::tabs::apart;
 use super::{Motto, Screen};
 use crate::flows::{Need, Why};
 use crate::ui;
@@ -49,7 +50,9 @@ impl Motto {
             cx.activate(true);
             let _ = handle.update(cx, |_, window, cx| {
                 window.activate_window();
-                let _ = this.update(cx, |this, cx| this.open_chat(&folder, id, window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.open_chat(&folder, id, None, true, window, cx)
+                });
             });
         });
     }
@@ -196,7 +199,7 @@ fn need_row(folder: PathBuf, project: String, need: Need, cx: &mut Context<Motto
         Why::Marked => ("mail", theme.info),
     };
     let about = format!("{} · {project}", need.why.label());
-    let id = need.id;
+    let (id, title) = (need.id, need.title.clone());
     Button::new(SharedString::from(format!("need-{id}")))
         .accessibility_label(format!("{}, {about}", need.title))
         .tooltip(about)
@@ -229,9 +232,10 @@ fn need_row(folder: PathBuf, project: String, need: Need, cx: &mut Context<Motto
                         .child(project),
                 ),
         )
-        .on_click(
-            cx.listener(move |this, _, window, cx| this.open_chat(&folder, id.clone(), window, cx)),
-        )
+        .on_click(cx.listener(move |this, event, window, cx| {
+            let title = Some(title.clone());
+            this.open_chat(&folder, id.clone(), title, apart(event), window, cx)
+        }))
 }
 
 #[cfg(test)]

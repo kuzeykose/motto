@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
@@ -22,6 +22,8 @@ const WIDTH: f32 = 860.;
 pub struct OpenChat {
     pub project: PathBuf,
     pub id: String,
+    /// In a tab of its own.
+    pub apart: bool,
 }
 
 struct Group {
@@ -292,10 +294,11 @@ impl Worktrees {
                 .label("Open chat")
                 .small()
                 .ghost()
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                     cx.emit(OpenChat {
                         project: project.clone(),
                         id: chat.clone(),
+                        apart: event.modifiers().platform,
                     });
                 }))
         });

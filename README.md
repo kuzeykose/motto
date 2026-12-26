@@ -28,9 +28,27 @@ A project can have many chats, and several can work at the same time. A chat kee
 look at something else, and the dot next to its name turns yellow when it needs your answer. Claude's
 smallest model names each new chat from its first message. Without Claude, the list shows the message.
 
+**Tabs** in the header hold chats, diagrams, worktrees, a project's main page or its shared context,
+from any project. A click opens something in the tab you are on. ⌘-click it, or press **Open in new
+tab** in a chat's menu, to give it its own. Nothing is open twice: what has a tab already is shown
+there. Closing a tab does not stop its chat. The light in a tab says that its chat works, waits for
+you or has ended. A message you did not send yet stays in its tab until Motto closes, and the tabs
+themselves come back after a restart.
+
+| | |
+| --- | --- |
+| ⌘T | New tab with an empty chat |
+| ⌘W, or a middle click | Close the tab |
+| ⇧⌘T | Bring back the tab you closed last |
+| ⌃Tab, ⌃⇧Tab, or ⇧⌘] and ⇧⌘[ | Next and previous tab |
+| ⌘1 to ⌘8, ⌘9 | That tab, and the last one |
+
+Drag a tab to move it. Right-click one to close the others, or those to its right.
+
 Right-click a chat in the sidebar for everything else. While the menu is open, the letter at the end
 of a line does the same as pressing it.
 
+- **Open in new tab** (T) shows the chat next to what you have open.
 - **Open in** opens the folder the chat works in, its worktree or the project, in Finder, a terminal
   or an editor. It lists the ones you have.
 - **Pin** (P) keeps the chat at the top.

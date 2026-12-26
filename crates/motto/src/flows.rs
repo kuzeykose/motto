@@ -163,6 +163,12 @@ impl Chat {
     }
 }
 
+/// A message that was not sent yet, and who should get it.
+struct Draft {
+    content: InputContent,
+    target: String,
+}
+
 /// What is on screen.
 enum Shown {
     /// The project's main page.
@@ -179,6 +185,22 @@ enum Shown {
 pub struct OpenContext;
 
 impl EventEmitter<OpenContext> for Flows {}
+
+/// The person wants to see this chat, maybe in a tab of its own.
+pub struct OpenRun {
+    pub id: String,
+    pub apart: bool,
+}
+
+impl EventEmitter<OpenRun> for Flows {}
+
+/// What is on screen, for whoever does not need to know more.
+#[derive(Clone, Debug, PartialEq)]
+pub enum At {
+    Home,
+    New,
+    Chat(String),
+}
 
 pub struct Flows {
     project: Project,
@@ -201,8 +223,8 @@ pub struct Flows {
     /// The chats that are going, and the one on screen if it went on here.
     chats: Vec<Chat>,
     shown: Shown,
-    /// Unsent messages, by chat. A new chat and the main page share the empty name.
-    drafts: HashMap<String, InputContent>,
+    /// Unsent messages, by chat, and those of the main page and of a new chat.
+    drafts: HashMap<String, Draft>,
     /// The calls that the history shows in full, by their place in the chat.
     open_calls: HashSet<usize>,
     /// What the changes tab shows of this chat.
@@ -454,6 +476,26 @@ impl Flows {
         }
     }
 
+    /// `None` while a chat is being read, and until a new one has its folder.
+    pub fn at(&self) -> Option<At> {
+        if self.loading == Some(self.asked) {
+            return None;
+        }
+        match self.shown {
+            Shown::Home => Some(At::Home),
+            Shown::Blank => Some(At::New),
+            Shown::Chat(_) | Shown::Past(_) => self.shown_id().map(At::Chat),
+        }
+    }
+
+    /// Whose unsent message is in the box.
+    fn draft_key(&self) -> String {
+        match self.shown {
+            Shown::Home => "home".into(),
+            _ => self.shown_id().unwrap_or_default(),
+        }
+    }
+
     /// Whether the conversation on screen is going.
     fn shown_state(&self) -> Option<State> {
         match self.shown {
@@ -498,11 +540,12 @@ impl Flows {
         cx: &mut Context<Self>,
     ) {
         let content = self.input.read(cx).content();
-        let key = self.shown_id().unwrap_or_default();
+        let key = self.draft_key();
         if content.text().trim().is_empty() {
             self.drafts.remove(&key);
         } else {
-            self.drafts.insert(key, content);
+            let target = self.target();
+            self.drafts.insert(key, Draft { content, target });
         }
         self.shown = shown;
         self.rest();
@@ -516,16 +559,19 @@ impl Flows {
         self.read_review(cx);
         self.forget_ended();
 
-        let mut draft = self
-            .drafts
-            .remove(&self.shown_id().unwrap_or_default())
-            .unwrap_or_else(|| InputContent::new(""));
+        let (mut draft, picked) = match self.drafts.remove(&self.draft_key()) {
+            Some(draft) => (draft.content, Some(draft.target)),
+            None => (InputContent::new(""), None),
+        };
+        // The diagram may be gone by now.
+        let known = |name: &String| self.choices.iter().any(|c| c.name == *name);
         let mentioned = draft.tokens().first().map(|t| t.token().id().to_string());
-        let known = mentioned.filter(|name| self.choices.iter().any(|c| c.name == *name));
-        if known.is_none() {
+        let mentioned = mentioned.filter(known);
+        if mentioned.is_none() {
             draft = InputContent::new(draft.text().clone());
         }
-        if let Some(target) = known.or(flow) {
+        let picked = picked.filter(|target| Direct::parse(target).is_some() || known(target));
+        if let Some(target) = mentioned.or(picked).or(flow) {
             self.aim(target, window, cx);
         }
         self.mention = None;
@@ -552,14 +598,14 @@ impl Flows {
     /// Shows the project's main page.
     pub fn home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asked += 1;
-        let target = self.for_new_chat(cx);
+        let target = self.auto().map(str::to_owned);
         self.go(Shown::Home, target, window, cx);
     }
 
     /// Shows an empty conversation.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asked += 1;
-        let target = self.for_new_chat(cx);
+        let target = self.auto().map(str::to_owned);
         self.go(Shown::Blank, target, window, cx);
         self.focus(window, cx);
     }

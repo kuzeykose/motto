@@ -17,7 +17,20 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar};
 
-actions!(motto, [Quit, OpenFolder, NewChat, ToggleSidebar]);
+actions!(
+    motto,
+    [
+        Quit,
+        OpenFolder,
+        NewChat,
+        ToggleSidebar,
+        NewTab,
+        CloseTab,
+        ReopenTab,
+        NextTab,
+        PreviousTab
+    ]
+);
 
 fn main() {
     let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
@@ -36,9 +49,18 @@ fn main() {
             Menu::new("Motto").items([MenuItem::action("Quit Motto", Quit)]),
             Menu::new("File").items([
                 MenuItem::action("New Chat", NewChat),
+                MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Reopen Closed Tab", ReopenTab),
             ]),
-            Menu::new("View").items([MenuItem::action("Show or Hide Sidebar", ToggleSidebar)]),
+            Menu::new("View").items([
+                MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
+                MenuItem::separator(),
+                MenuItem::action("Next Tab", NextTab),
+                MenuItem::action("Previous Tab", PreviousTab),
+            ]),
         ]);
         // Agents run in their own process groups, so they would outlive the app.
         cx.on_app_quit(|_| {

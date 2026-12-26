@@ -1,15 +1,15 @@
 //! The main page of a project: a place to write, its chats, its diagrams and its context.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use motto_core::engine::End;
 use motto_core::history;
 
-use super::{Flows, OpenContext};
+use super::{Flows, OpenContext, OpenRun};
 use crate::diagram::{State, thumbnail};
 use crate::ui;
 
@@ -94,8 +94,11 @@ impl Flows {
                             .w_full()
                             .h(px(44.))
                             .px_3()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_run(id.clone(), window, cx)
+                            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                                cx.emit(OpenRun {
+                                    id: id.clone(),
+                                    apart: event.modifiers().platform,
+                                })
                             }))
                             .child(
                                 h_flex()

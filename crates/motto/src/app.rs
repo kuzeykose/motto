@@ -2,28 +2,31 @@
 
 mod chats;
 mod needs;
+mod tabs;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, ClickEvent, Context, Entity, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, InputEvent};
 use gpui_component::menu::PopupMenu;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use motto_core::agents::data_dir;
 use motto_core::project::Project;
 use motto_core::projects::{self, Projects};
+use motto_core::tabs::{Page, Tabs, View};
 
 use crate::diagram::State;
-use crate::flows::{Flows, OpenContext, Told};
+use crate::flows::{Flows, OpenContext, OpenRun, Told};
 use crate::github::GitHub;
-use crate::library::{Diagrams, Use};
+use crate::library::{Apart, Diagrams, Use};
 use crate::models::Models;
 use crate::settings::Settings;
 use crate::ui;
@@ -31,7 +34,12 @@ use crate::usage::Usage;
 use crate::worktrees::{OpenChat, Worktrees};
 use crate::{NewChat, OpenFolder, ToggleSidebar};
 
-pub use chats::bind_keys;
+use tabs::apart;
+
+pub fn bind_keys(cx: &mut App) {
+    chats::bind_keys(cx);
+    tabs::bind_keys(cx);
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -46,7 +54,7 @@ struct Open {
     project: Project,
     flows: Entity<Flows>,
     context: Entity<EditorState>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 pub struct Motto {
@@ -66,7 +74,12 @@ pub struct Motto {
     probing: HashSet<PathBuf>,
     stale: HashSet<PathBuf>,
     sidebar: bool,
+    tabs: Tabs,
+    tab_scroll: ScrollHandle,
+    /// What the tab on screen shows.
     screen: Screen,
+    /// Has the keyboard on pages without a place to write, so that shortcuts work there.
+    rest: FocusHandle,
     usage: Entity<Usage>,
     models: Entity<Models>,
     diagrams: Entity<Diagrams>,
@@ -95,9 +108,18 @@ impl Motto {
                 &worktrees,
                 window,
                 |this, _, event: &OpenChat, window, cx| {
-                    this.open_chat(&event.project, event.id.clone(), window, cx);
+                    let id = event.id.clone();
+                    this.open_chat(&event.project, id, None, event.apart, window, cx);
                 },
             ),
+            cx.subscribe_in(&diagrams, window, |this, _, event: &Apart, window, cx| {
+                let view = View::Diagram {
+                    name: event.name.clone(),
+                    own: event.own,
+                };
+                this.go(view, true, window, cx);
+            }),
+            cx.observe(&diagrams, |this, _, cx| this.follow_screen(cx)),
             cx.observe_window_appearance(window, |_, window, cx| {
                 crate::theme::follow_system(window, cx);
             }),
@@ -111,20 +133,24 @@ impl Motto {
                 }
             }),
             cx.subscribe_in(&diagrams, window, |this, _, event: &Use, window, cx| {
+                this.go(View::New, false, window, cx);
                 if let Some(open) = this.current() {
                     let name = event.0.clone();
                     open.flows
                         .clone()
                         .update(cx, |flows, cx| flows.use_diagram(name, window, cx));
                 }
-                this.show(Screen::Flows, window, cx);
             }),
         ];
+        let projects = Projects::load(data_dir());
         let mut this = Self {
             worktrees,
             settings,
             github,
-            projects: Projects::load(data_dir()),
+            tabs: Tabs::load(data_dir().join("tabs.json"), projects.folders()),
+            tab_scroll: ScrollHandle::new(),
+            rest: cx.focus_handle(),
+            projects,
             opened: vec![],
             current: None,
             hovered: None,
@@ -142,12 +168,19 @@ impl Motto {
             error: None,
             _subscriptions,
         };
-        let folder = std::env::args()
-            .nth(1)
-            .map(PathBuf::from)
-            .or_else(|| this.projects.last());
-        if let Some(folder) = folder {
-            this.open(&folder, window, cx);
+        let asked = std::env::args().nth(1).map(PathBuf::from);
+        let page = asked.map(|folder| Page::new(Some(folder), View::Home));
+        if !page.is_some_and(|page| this.visit(page, None, true, window, cx)) {
+            let error = this.error.take();
+            match this
+                .projects
+                .last()
+                .filter(|_| this.tabs.active().is_none())
+            {
+                Some(folder) => this.home(&folder, false, window, cx),
+                None => this.settle(window, cx),
+            }
+            this.error = error.or(this.error.take());
         }
         this.refresh_missing(cx);
         Self::watch_missing(cx);
@@ -229,7 +262,7 @@ impl Motto {
         self.find(self.current.as_deref()?)
     }
 
-    /// True when the project opened. The folder may have been saved under another path.
+    /// Makes this the current project. True when it opened. The folder may have been saved under another path.
     fn open(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let project = match Project::open(folder) {
             Ok(project) => project,
@@ -251,7 +284,6 @@ impl Motto {
             let open = self.load(project, window, cx);
             self.opened.push(open);
         }
-        self.show(self.screen, window, cx);
         true
     }
 
@@ -260,17 +292,18 @@ impl Motto {
         &mut self,
         folder: &Path,
         id: String,
+        title: Option<String>,
+        apart: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.open(folder, window, cx)
-            && let Some(open) = self.current()
-        {
-            open.flows
-                .clone()
-                .update(cx, |flows, cx| flows.open_run(id, window, cx));
-            self.show(Screen::Flows, window, cx);
-        }
+        let page = Page::new(Some(folder.into()), View::Chat(id));
+        self.visit(page, title, apart, window, cx);
+    }
+
+    /// Shows a page of the current project.
+    fn go(&mut self, view: View, apart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.visit(Page::new(None, view), None, apart, window, cx);
     }
 
     fn load(&self, project: Project, window: &mut Window, cx: &mut Context<Self>) -> Open {
@@ -292,14 +325,24 @@ impl Motto {
         let (models, github) = (self.models.clone(), self.github.clone());
         let flows = cx.new(|cx| Flows::new(project.clone(), models, github, window, cx));
         let opens = cx.subscribe_in(&flows, window, |this, _, _: &OpenContext, window, cx| {
-            this.show(Screen::Context, window, cx);
+            this.go(View::Context, false, window, cx);
         });
+        let folder = project.folder.clone();
+        let shows = cx.subscribe_in(
+            &flows,
+            window,
+            move |this, flows, event: &OpenRun, window, cx| {
+                let title = flows.read(cx).name_of(&event.id);
+                this.open_chat(&folder, event.id.clone(), title, event.apart, window, cx);
+            },
+        );
         // Another chat may work in another folder, and one that is done changed files.
         let moves = cx.observe_in(&flows, window, |this, flows, window, cx| {
             if this.current().is_some_and(|open| open.flows == flows) {
                 this.github
                     .update(cx, |github, cx| github.follow(&flows, window, cx));
             }
+            this.follow_screen(cx);
             this.see(window, cx);
         });
         let folder = project.folder.clone();
@@ -310,7 +353,7 @@ impl Motto {
             flows,
             context,
             project,
-            _subscriptions: [saves, opens, moves, tells],
+            _subscriptions: [saves, opens, shows, moves, tells],
         }
     }
 
@@ -327,21 +370,24 @@ impl Motto {
             .map(|e| format!("The list of projects was not saved: {e}"));
         self.opened.retain(|o| o.project.folder != folder);
         self.refresh_missing(cx);
+        self.tabs.drop_project(folder);
         if self.current.as_deref() == Some(folder) {
             self.current = None;
-            if let Some(next) = self.projects.folders().first().cloned() {
-                self.open(&next, window, cx);
-            }
+            let error = self.error.take();
+            self.settle(window, cx);
+            self.error = error.or(self.error.take());
         }
         cx.notify();
     }
 
     /// Puts the cursor where typing makes sense on this screen.
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.current() else { return };
+        let Some(open) = self.current() else {
+            return self.rest.focus(window, cx);
+        };
         match self.screen {
             Screen::Flows => open.flows.update(cx, |flows, cx| flows.focus(window, cx)),
-            Screen::Diagrams | Screen::Worktrees | Screen::Settings => {}
+            Screen::Diagrams | Screen::Worktrees | Screen::Settings => self.rest.focus(window, cx),
             Screen::Context => open
                 .context
                 .update(cx, |editor, cx| editor.focus(window, cx)),
@@ -359,7 +405,7 @@ impl Motto {
             if let Ok(Ok(Some(paths))) = answer.await
                 && let Some(folder) = paths.first()
             {
-                let _ = this.update_in(cx, |this, window, cx| this.open(folder, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| this.home(folder, false, window, cx));
             }
         })
         .detach();
@@ -389,11 +435,6 @@ impl Motto {
                     .update(cx, |worktrees, cx| worktrees.show(projects, cx));
             }
             (Screen::Settings, _) => self.settings.update(cx, |settings, cx| settings.show(cx)),
-            (Screen::Diagrams, open) => {
-                let project = open.map(|open| open.project.clone());
-                self.diagrams
-                    .update(cx, |diagrams, cx| diagrams.show(project, cx));
-            }
             _ => {}
         }
         // Later, since whoever calls this may be about to open another chat.
@@ -402,25 +443,16 @@ impl Motto {
         cx.notify();
     }
 
-    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = self.current() {
-            open.flows
-                .clone()
-                .update(cx, |flows, cx| flows.new_chat(window, cx));
+    fn new_chat(&mut self, apart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.is_some() {
+            self.go(View::New, apart, window, cx);
         }
-        self.show(Screen::Flows, window, cx);
     }
 
     /// Shows the main page of a project.
-    fn home(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.screen = Screen::Flows;
-        self.open(folder, window, cx);
-        if let Some(open) = self.find(folder) {
-            open.flows
-                .clone()
-                .update(cx, |flows, cx| flows.home(window, cx));
-        }
-        self.focus(window, cx);
+    fn home(&mut self, folder: &Path, apart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let page = Page::new(Some(folder.into()), View::Home);
+        self.visit(page, None, apart, window, cx);
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -469,25 +501,25 @@ impl Motto {
                             ui::row("new-chat", "square-pen", "New chat")
                                 .toggled(on_new)
                                 .when(on_new, |row| row.bg(accent))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.new_chat(window, cx)),
-                                ),
+                                .on_click(cx.listener(|this, event, window, cx| {
+                                    this.new_chat(apart(event), window, cx)
+                                })),
                         )
                     })
                     .child(
                         ui::row("diagrams", "workflow", "Diagrams")
                             .toggled(on_diagrams)
                             .when(on_diagrams, |row| row.bg(accent))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show(Screen::Diagrams, window, cx)
+                            .on_click(cx.listener(|this, event, window, cx| {
+                                this.go(View::Diagrams, apart(event), window, cx)
                             })),
                     )
                     .child(
                         ui::row("worktrees", "git-branch", "Worktrees")
                             .toggled(on_worktrees)
                             .when(on_worktrees, |row| row.bg(accent))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show(Screen::Worktrees, window, cx)
+                            .on_click(cx.listener(|this, event, window, cx| {
+                                this.go(View::Worktrees, apart(event), window, cx)
                             })),
                     ),
             )
@@ -541,8 +573,8 @@ impl Motto {
                         ui::row("settings", "settings", "Settings")
                             .toggled(on_settings)
                             .when(on_settings, |row| row.bg(accent))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show(Screen::Settings, window, cx)
+                            .on_click(cx.listener(|this, event, window, cx| {
+                                this.go(View::Settings, apart(event), window, cx)
                             })),
                     ),
             )
@@ -577,10 +609,8 @@ impl Motto {
                 if !this.may_press(event, &to_add) {
                     return;
                 }
-                // Only when the project opened, so another project's chat is left alone.
-                if this.open(&to_add, window, cx) {
-                    this.new_chat(window, cx);
-                }
+                let page = Page::new(Some(to_add.clone()), View::New);
+                this.visit(page, None, apart(event), window, cx);
             })),
         );
         let end = match live {
@@ -637,7 +667,9 @@ impl Motto {
                                 SharedString::from(path)
                             })
                             .on_click(cx.listener(
-                                move |this, _, window, cx| this.home(&to_open, window, cx),
+                                move |this, event, window, cx| {
+                                    this.home(&to_open, apart(event), window, cx)
+                                },
                             )),
                         ),
                     )
@@ -680,8 +712,8 @@ impl Motto {
                     ui::row("context", "book-open", "Shared context")
                         .toggled(on_context)
                         .when(on_context, |row| row.bg(accent))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show(Screen::Context, window, cx)
+                        .on_click(cx.listener(|this, event, window, cx| {
+                            this.go(View::Context, apart(event), window, cx)
                         })),
                 ),
             )
@@ -725,11 +757,10 @@ impl Motto {
             .children(away)
     }
 
-    /// The line above the page: which project this is, and what can be shown or hidden.
+    /// The line above the page: the tabs, and what can be shown or hidden.
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let current = self.current();
-        let name = current.map(|open| (open.project.name(), open.project.folder.clone()));
-        let panel = current
+        let panel = self
+            .current()
             .filter(|open| self.screen == Screen::Flows && !open.flows.read(cx).is_home())
             .map(|open| open.flows.clone());
         h_flex()
@@ -744,23 +775,8 @@ impl Motto {
             .when(!self.sidebar, |d| {
                 d.pl(px(WINDOW_BUTTONS)).child(self.sidebar_button(cx))
             })
-            .children(name.map(|(name, folder)| {
-                Button::new("home")
-                    .accessibility_label(format!("{name}, main page"))
-                    .tooltip("The project's main page")
-                    .ghost()
-                    .small()
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.home(&folder, window, cx)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Icon::empty().path("icons/folder-open.svg").small())
-                            .child(div().text_size(px(15.)).child(name)),
-                    )
-            }))
-            .child(ui::moves_window(div()).flex_1().h_full())
+            .child(self.tab_strip(cx))
+            .child(ui::moves_window(div()).flex_1().min_w(px(40.)).h_full())
             .children(panel.map(|flows| {
                 let open = flows.read(cx).panel_open();
                 ui::icon_button("panel", "panel-right", "Show or hide the flow")
@@ -866,14 +882,17 @@ impl Render for Motto {
                     .child(self.header(cx))
                     .child(div().flex_1().min_h_0().w_full().child(screen)),
             );
-        v_flex()
+        self.tab_actions(v_flex(), cx)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .child(div().track_focus(&self.rest))
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.choose_folder(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewChat, window, cx| this.new_chat(false, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .when_some(self.error.clone(), |d, error| {
                 d.child(ui::problem(error, cx))

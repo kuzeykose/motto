@@ -16,14 +16,17 @@ use motto_core::history::Summary;
 use motto_core::project::Project;
 use motto_core::{chats, worktrees};
 
+use super::tabs::apart;
 use super::{Motto, Open, Screen, dot, light};
-use crate::flows::{Flows, Why};
+use crate::flows::Flows;
 use crate::ui;
 
 /// What a letter does while the menu of a chat is open, and a click on the same line.
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = chat, no_json)]
 enum Do {
+    /// Opens it in a tab of its own.
+    Apart,
     Pin,
     Read,
     Rename,
@@ -35,6 +38,7 @@ enum Do {
 pub fn bind_keys(cx: &mut App) {
     let key = |key, what| KeyBinding::new(key, what, Some("Chat > PopupMenu"));
     cx.bind_keys([
+        key("t", Do::Apart),
         key("p", Do::Pin),
         key("u", Do::Read),
         key("r", Do::Rename),
@@ -60,7 +64,7 @@ struct Chat {
 impl Chat {
     fn can(&self, what: &Do) -> bool {
         match what {
-            Do::Rename => true,
+            Do::Apart | Do::Rename => true,
             Do::Pin => !self.away,
             // One that is going has to stay in sight, and its files still change.
             Do::Read => !self.away && !self.live,
@@ -158,14 +162,7 @@ impl Motto {
         // The slot is always there, so the title does not change width with what is in it.
         let end = ui::slot().map(|slot| match (state, unread) {
             (Some(state), _) => slot.child(dot(&run.id, state, cx)),
-            (None, Some(why)) => {
-                let color = match why {
-                    Why::Failed => cx.theme().danger,
-                    Why::Finished => cx.theme().success,
-                    _ => cx.theme().info,
-                };
-                slot.child(light(&run.id, color, why.label()))
-            }
+            (None, Some(why)) => slot.child(light(&run.id, why.color(cx), why.label())),
             _ if run.pinned => slot.child(icon("pin").xsmall().text_color(muted)),
             _ => slot,
         });
@@ -178,8 +175,8 @@ impl Motto {
             run,
         };
         let run = &chat.run;
-        let (id, this, for_menu, for_keys) =
-            (run.id.clone(), cx.weak_entity(), chat.clone(), chat.clone());
+        let (this, for_click, for_menu, for_keys) =
+            (cx.weak_entity(), chat.clone(), chat.clone(), chat.clone());
         h_flex()
             .id(SharedString::from(format!("chat-{}", run.id)))
             .key_context("Chat")
@@ -195,19 +192,19 @@ impl Motto {
                         .toggled(current)
                         .when(away, |row| row.text_color(muted))
                         .tooltip(run.flow_name.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(open) = this.current() {
-                                open.flows
-                                    .clone()
-                                    .update(cx, |flows, cx| flows.open_run(id.clone(), window, cx));
-                            }
-                            this.show(Screen::Flows, window, cx);
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            this.open_row(&for_click, apart(event), window, cx);
                         })),
                 ),
             )
             .child(end)
             .context_menu(move |menu, window, cx| chat_menu(menu, &this, &for_menu, window, cx))
             .into_any_element()
+    }
+
+    fn open_row(&mut self, chat: &Chat, apart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, title) = (chat.run.id.clone(), chat.title.clone());
+        self.open_chat(&chat.folder, id, Some(title), apart, window, cx);
     }
 
     /// Does what was picked, by a click or by its letter.
@@ -225,7 +222,11 @@ impl Motto {
             return;
         };
         let (flows, id) = (open.flows.clone(), &chat.run.id);
+        if *what == Do::Apart {
+            return self.open_row(chat, true, window, cx);
+        }
         self.error = match what {
+            Do::Apart => None,
             Do::Pin => flows
                 .update(cx, |flows, cx| flows.pin(id, !chat.run.pinned, cx))
                 .err(),
@@ -238,9 +239,13 @@ impl Motto {
                     flows.mark_unread(id, &chat.title, window, cx)
                 })
                 .err(),
-            Do::Archive => flows
-                .update(cx, |flows, cx| flows.archive(id, !chat.away, window, cx))
-                .err(),
+            Do::Archive => {
+                let done = flows.update(cx, |flows, cx| flows.archive(id, !chat.away, window, cx));
+                if done.is_ok() && !chat.away {
+                    self.tabs.drop_chat(&chat.folder, id);
+                }
+                done.err()
+            }
             Do::Rename => {
                 self.rename(chat, window, cx);
                 None
@@ -354,7 +359,7 @@ impl Motto {
                     Ok(id) => {
                         flows.update(cx, |flows, cx| flows.reload_runs(cx));
                         if this.current.as_ref() == Some(&folder) {
-                            this.open_chat(&folder, id, window, cx);
+                            this.open_chat(&folder, id, None, true, window, cx);
                         }
                     }
                     Err(problem) => this.error = Some(problem),
@@ -376,6 +381,9 @@ impl Motto {
             return;
         }
         let shown = flows.update(cx, |flows, cx| flows.leave(&id, window, cx));
+        // The tab stays until the chat is really gone, unless the screen left it already.
+        let apart = shown && self.tabs.drop_chat(&from, &id);
+        let title = chat.title.clone();
         let (there, moving) = (to.clone(), id.clone());
         let task = cx.background_spawn(async move {
             let other = Project::open(&there)
@@ -392,11 +400,15 @@ impl Motto {
                 }
                 let follow = shown && this.waits_in(&from, &flows, cx);
                 match moved {
-                    Ok(new) if follow => this.open_chat(&to, new, window, cx),
-                    Ok(_) => {}
+                    Ok(new) => {
+                        this.tabs.drop_chat(&from, &id);
+                        if follow {
+                            this.open_chat(&to, new, Some(title), apart, window, cx);
+                        }
+                    }
                     Err(problem) => {
                         if follow {
-                            this.open_chat(&from, id, window, cx);
+                            this.open_chat(&from, id, Some(title), apart, window, cx);
                         }
                         this.error = Some(problem);
                     }
@@ -453,16 +465,19 @@ impl Motto {
                     return None;
                 }
                 let shown = flows.update(cx, |flows, cx| flows.leave(&id, window, cx));
+                let apart = shown && this.tabs.drop_chat(&folder, &id);
                 let gone = id.clone();
                 let task = cx.background_spawn(async move { chats::delete(&project, &gone) });
-                Some((shown, task))
+                Some((shown, apart, task))
             })?;
-            if let Some((shown, task)) = task {
+            if let Some((shown, apart, task)) = task {
                 let deleted = task.await;
                 this.update_in(cx, |this, window, cx| {
                     flows.update(cx, |flows, cx| flows.reload_runs(cx));
-                    if deleted.is_err() && shown && this.waits_in(&folder, &flows, cx) {
-                        this.open_chat(&folder, id, window, cx);
+                    if deleted.is_ok() {
+                        this.tabs.drop_chat(&folder, &id);
+                    } else if shown && this.waits_in(&folder, &flows, cx) {
+                        this.open_chat(&folder, id, None, apart, window, cx);
                     }
                     this.error = deleted.err();
                     cx.notify();
@@ -561,36 +576,39 @@ fn chat_menu(
     let place = chats::place(&project, &chat.run.id);
     let branch = worktrees::of(&run).map(|worktree| worktree.branch);
 
-    let menu = menu.min_w(px(220.)).submenu_with_icon(
-        Some(icon("square-arrow-out-up-right")),
-        "Open in",
-        window,
-        cx,
-        {
-            let (this, place) = (this.clone(), place.clone());
-            move |menu, _, _| {
-                let finder = place.clone();
-                let menu = menu.item(
-                    PopupMenuItem::new("Finder")
-                        .icon(icon("folder"))
-                        .on_click(move |_, _, cx| cx.open_with_system(&finder)),
-                );
-                let add = |menu: PopupMenu, names: &[&'static str], picture: &str| {
-                    names.iter().fold(menu, |menu, name| {
-                        let Some(app) = find_app(name) else {
-                            return menu;
-                        };
-                        let place = place.clone();
-                        menu.item(step(picture, *name, &this, move |this, _, cx| {
-                            this.open_in(app.clone(), place.clone(), cx);
-                        }))
-                    })
-                };
-                let menu = add(menu, &TERMINALS, "terminal").separator();
-                add(menu, &EDITORS, "code")
-            }
-        },
-    );
+    let menu = menu
+        .min_w(px(220.))
+        .item(line(chat, Do::Apart, "app-window", "Open in new tab"))
+        .submenu_with_icon(
+            Some(icon("square-arrow-out-up-right")),
+            "Open in",
+            window,
+            cx,
+            {
+                let (this, place) = (this.clone(), place.clone());
+                move |menu, _, _| {
+                    let finder = place.clone();
+                    let menu = menu.item(
+                        PopupMenuItem::new("Finder")
+                            .icon(icon("folder"))
+                            .on_click(move |_, _, cx| cx.open_with_system(&finder)),
+                    );
+                    let add = |menu: PopupMenu, names: &[&'static str], picture: &str| {
+                        names.iter().fold(menu, |menu, name| {
+                            let Some(app) = find_app(name) else {
+                                return menu;
+                            };
+                            let place = place.clone();
+                            menu.item(step(picture, *name, &this, move |this, _, cx| {
+                                this.open_in(app.clone(), place.clone(), cx);
+                            }))
+                        })
+                    };
+                    let menu = add(menu, &TERMINALS, "terminal").separator();
+                    add(menu, &EDITORS, "code")
+                }
+            },
+        );
     let menu = menu.separator();
     let menu = if chat.away {
         menu

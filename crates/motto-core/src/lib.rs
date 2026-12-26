@@ -16,6 +16,7 @@ pub mod models;
 pub mod project;
 pub mod projects;
 pub mod repository;
+pub mod tabs;
 mod trash;
 pub mod undo;
 pub mod usage;
